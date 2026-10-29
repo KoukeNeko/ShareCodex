@@ -51,6 +51,40 @@ export function resetsIn(resetsAt: string | null | undefined, now: Date): string
   return t('resetsInMinutes', { minutes })
 }
 
+/**
+ * How a window's use compares with an even spend across it: ahead when more
+ * is used than the time gone by allows, with when that rate runs it out if
+ * that is before the reset. Null where the window has no reset or has not
+ * started.
+ */
+export function pace(
+  usedPercent: number,
+  resetsAt: string | null | undefined,
+  windowMinutes: number,
+  now: Date,
+): { elapsed: number; ahead: boolean; gap: number; runsOutIn: number | null } | null {
+  if (!resetsAt || windowMinutes <= 0) return null
+  const windowMs = windowMinutes * 60_000
+  const remainingMs = new Date(resetsAt).getTime() - now.getTime()
+  const elapsedMs = windowMs - remainingMs
+  if (remainingMs <= 0 || elapsedMs <= 0) return null
+  const elapsed = (elapsedMs / windowMs) * 100
+  if (usedPercent <= elapsed) return { elapsed, ahead: false, gap: elapsed - usedPercent, runsOutIn: null }
+  const runsOutIn = ((100 - usedPercent) / usedPercent) * elapsedMs
+  return { elapsed, ahead: true, gap: usedPercent - elapsed, runsOutIn: runsOutIn < remainingMs ? runsOutIn : null }
+}
+
+/** A span as its two largest units: 4 days 4 hours, 2 hours 23 minutes. */
+export function span(ms: number): string {
+  const total = Math.max(1, Math.round(ms / 60000))
+  const days = Math.floor(total / 1440)
+  const hours = Math.floor((total % 1440) / 60)
+  const minutes = total % 60
+  if (days > 0) return t('spanDays', { days, hours })
+  if (hours > 0) return t('spanHours', { hours, minutes })
+  return t('spanMinutes', { minutes })
+}
+
 /** Compact token count: 950, 12.3K, 4.5M. */
 export function tokens(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`

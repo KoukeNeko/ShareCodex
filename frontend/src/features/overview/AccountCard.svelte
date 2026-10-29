@@ -2,7 +2,7 @@
   import QuotaBar, { type Segment } from '../../components/QuotaBar.svelte'
   import UsageChart from './UsageChart.svelte'
   import type { ActiveUser, BucketOverview } from '../../lib/api'
-  import { bucketName, bucketTab, modelName, percent, providerName, resetsIn, tokens } from '../../lib/format'
+  import { bucketName, bucketTab, dateTime, modelName, pace, percent, providerName, resetsIn, span, tokens } from '../../lib/format'
   import { t } from '../../lib/i18n.svelte'
   import { sortModels } from '../../lib/sort'
 
@@ -39,10 +39,17 @@
   const current = $derived(activeUsers.some((u) => u.is_you))
   const widget = $derived(!!onClose)
 
+  // Every window shows its pace; an open card adds the chart and lists of the
+  // selected one. A widget is its card, so it is always open.
+  let open = $state(true)
+  const showDetails = $derived(open || widget)
   let selected = $state(0)
   const noQuota = $derived(buckets.length === 0)
   const bucket = $derived(noQuota ? usage : buckets[Math.min(selected, buckets.length - 1)])
   const expired = $derived(bucket?.reset || (bucket?.resets_at && new Date(bucket.resets_at) <= now))
+
+  const isExpired = (b: BucketOverview) => !!(b.reset || (b.resets_at && new Date(b.resets_at) <= now))
+  const paceOf = (b: BucketOverview) => (isExpired(b) ? null : pace(b.used_percent, b.resets_at, b.window_minutes, now))
 
   function tone(used: number): 'accent' | 'warn' | 'danger' {
     return used >= 90 ? 'danger' : used >= 70 ? 'warn' : 'accent'
@@ -121,6 +128,11 @@
         <span class="plan">{planType}</span>
       {/if}
     {/if}
+    {#if !widget}
+      <button class="corner" title={showDetails ? t('collapse') : t('expand')} aria-label={showDetails ? t('collapse') : t('expand')} aria-expanded={showDetails} onclick={() => (open = !open)}>
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style:transform={showDetails ? 'rotate(180deg)' : null}><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+      </button>
+    {/if}
     {#if onClose}
       <button class="corner" title={t('close')} aria-label={t('close')} onclick={onClose}>
         <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
@@ -146,18 +158,39 @@
   {/if}
 
   {#if noQuota}<p class="muted empty">{t('noQuota')}</p>{/if}
-  {#if bucket}
-    {#if buckets.length > 1}
-      <div class="tabs" role="tablist">
-        {#each buckets as b, i (b.key)}
-          <button role="tab" aria-selected={i === selected} class:active={i === selected} onclick={() => (selected = i)}>
-            {bucketTab(b.key, b.window_minutes)}
-            <span class="num">{b.reset || (b.resets_at && new Date(b.resets_at) <= now) ? '—' : percent(b.used_percent)}</span>
-          </button>
-        {/each}
-      </div>
-    {/if}
 
+  {#if buckets.length > 0}
+    <div class="windows">
+      {#each buckets as b, i (b.key)}
+        {@const expiredB = isExpired(b)}
+        {@const p = paceOf(b)}
+        <button class="window" class:selected={showDetails && buckets.length > 1 && i === selected} disabled={!showDetails || buckets.length < 2} onclick={() => (selected = i)}>
+          <span class="w1">
+            <span>{bucketName(b.key, b.window_minutes)}</span>
+            <span class="num remain">{expiredB ? '—' : percent(100 - b.used_percent)}{#if !expiredB}<small class="muted">{t('remaining')}</small>{/if}</span>
+          </span>
+          {#if !expiredB}
+            <QuotaBar value={b.used_percent} marker={showDetails ? p?.elapsed : null} tone={tone(b.used_percent)} thin={!showDetails} />
+          {/if}
+          {#if showDetails}
+            {#if p}
+              <span class="pace" class:out={p.ahead && p.runsOutIn !== null}>
+                {#if !p.ahead}{t('paceBehind', { percent: percent(p.gap) })}
+                {:else if p.runsOutIn !== null}{t('paceAheadOut', { percent: percent(p.gap), time: span(p.runsOutIn) })}
+                {:else}{t('paceAheadLasts', { percent: percent(p.gap) })}{/if}
+              </span>
+            {/if}
+            <span class="w2 muted num">
+              <span>{expiredB ? t('reset') : t('used', { percent: percent(b.used_percent) })}</span>
+              {#if !expiredB}<span>{resetsIn(b.resets_at, now)}{#if b.resets_at}{' · '}{dateTime(b.resets_at)}{/if}</span>{/if}
+            </span>
+          {/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if bucket && showDetails}
     {#if !local && bucket.timeline}
       <UsageChart
         timeline={bucket.timeline}
@@ -171,106 +204,61 @@
       />
     {/if}
 
-    {#if !noQuota}
-    <div class="total">
-      <div class="row">
-        <span>{buckets.length === 1 ? bucketName(bucket.key, bucket.window_minutes) : t('account')}</span>
-        <span class="num strong">{expired ? '—' : percent(bucket.used_percent)}</span>
-      </div>
-      {#if !expired}<QuotaBar value={bucket.used_percent} tone={tone(bucket.used_percent)} />{/if}
-      <div class="muted small">{expired ? t('reset') : resetsIn(bucket.resets_at, now)}</div>
-    </div>
-    {/if}
-
     {#if !local && !expired}
-      {#if !noQuota}
-      <ul class="members">
-        {#each bucket.members ?? [] as m (m.person_id)}
-          {@const over = m.used_percent > m.allotted_percent + 0.5}
-          <li>
-            <div class="row">
-              <span class="name">
-                {#if onMember}<button class="member" onclick={() => onMember(m.person_id, m.name)}>{m.name}</button>{:else}{m.name}{/if}
-                {#if m.is_you}<span class="you">{t('you')}</span>{/if}
-              </span>
-              <span class="num">
-                {#if over}<span class="tag">{t('overAllotment')}</span>{/if}
-                {t('estimated', { percent: percent(m.used_percent) })}<span class="muted allot">{t('allotted', { percent: percent(m.allotted_percent) })}</span>
-              </span>
-            </div>
-            <QuotaBar value={m.used_percent} marker={m.allotted_percent} segments={segmentsFor(m.models)} thin />
-            {#if (m.devices ?? []).length > 0}
-              <ul class="devices">
-                {#each m.devices ?? [] as d (d.name)}
-                  <li>
-                    <div class="row muted small">
-                      <span class="device-name">{d.name}</span>
-                      <span class="num">{percent(d.used_percent)}</span>
-                    </div>
-                    <!-- One device's bar would repeat the member's. -->
-                    {#if (m.devices ?? []).length > 1}<QuotaBar value={d.used_percent} tone="muted" thin />{/if}
-                  </li>
-                {/each}
-              </ul>
+      {#if !noQuota && ((bucket.members ?? []).length > 0 || bucket.unattributed_percent > 0)}
+        <table class="list">
+          <thead><tr><th>{t('member')}</th><th>{t('estimatedColumn')}</th><th>{t('allottedColumn')}</th><th>{t('requests')}</th></tr></thead>
+          <tbody>
+            {#each bucket.members ?? [] as m (m.person_id)}
+              {@const over = m.used_percent > m.allotted_percent + 0.5}
+              <tr>
+                <td>
+                  <span class="name">
+                    {#if onMember}<button class="member" onclick={() => onMember(m.person_id, m.name)}>{m.name}</button>{:else}{m.name}{/if}
+                    {#if m.is_you}<span class="you">{t('you')}</span>{/if}
+                  </span>
+                </td>
+                <td class="num" class:warn={over} title={over ? t('overAllotment') : null}>{percent(m.used_percent)}</td>
+                <td class="num muted">{percent(m.allotted_percent)}</td>
+                <td class="num muted">{tokens(m.requests)}</td>
+              </tr>
+              {#each m.devices ?? [] as d (d.name)}
+                <tr class="sub"><td class="device-name muted">└ {d.name}</td><td class="num muted">{percent(d.used_percent)}</td><td></td><td></td></tr>
+              {/each}
+            {/each}
+            {#if bucket.unattributed_percent > 0}
+              <tr><td class="muted">{t('unattributed')}</td><td class="num muted">{percent(bucket.unattributed_percent)}</td><td></td><td></td></tr>
             {/if}
-          </li>
-        {/each}
-        {#if bucket.unattributed_percent > 0}
-          <li>
-            <div class="row">
-              <span class="name muted">{t('unattributed')}</span>
-              <span class="num muted">{percent(bucket.unattributed_percent)}</span>
-            </div>
-            <QuotaBar value={bucket.unattributed_percent} tone="muted" thin />
-          </li>
-        {/if}
-      </ul>
+          </tbody>
+        </table>
       {/if}
 
-      {#if sortedModels.length > 0}
-        <ul class="models">
-          <li class="muted small">{t('models')}</li>
-          {#each sortedModels as model (modelKey(model.model, model.gateway))}
-            {@const shown = modelName(model.model, model.gateway)}
-            <li>
-              <div class="row">
-                <span class="model" title={shown.title}><i class="swatch" style:background={modelColor.get(modelKey(model.model, model.gateway))}></i><span class="model-name">{shown.name}</span>{#if shown.via}<span class="via">{shown.via}</span>{/if}</span>
-                <span class="num usage"><span class="muted">{t('tokens', { count: tokens(model.tokens) })}</span>{#if !noQuota}{t('estimated', { percent: percent(model.used_percent) })}{/if}</span>
-              </div>
-              {#if noQuota}
-                <QuotaBar value={tokenShare(model.tokens)} segments={[{ value: tokenShare(model.tokens), color: modelColor.get(modelKey(model.model, model.gateway)) ?? 'var(--model-other)', label: model.model }]} thin />
-              {:else}
-                <QuotaBar value={model.used_percent} segments={segmentsFor([model])} thin />
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-
-      {#if (bucket.third_party_models ?? []).length > 0}
-        <ul class="models third-list">
-          <li class="muted small">{t('thirdPartyModels')}</li>
-          {#each bucket.third_party_models ?? [] as model (thirdPartyKey(model.model, model.gateway))}
-            {@const shown = modelName(model.model, model.gateway)}
-            {@const color = thirdPartyColor.get(thirdPartyKey(model.model, model.gateway)) ?? 'var(--model-other)'}
-            <li>
-              <div class="row">
-                <span class="model" title={shown.title}><i class="swatch third" style:color={color}></i><span class="model-name">{shown.name}</span>{#if shown.via}<span class="via">{shown.via}</span>{/if}</span>
-                <span class="num usage third-usage">{t('tokens', { count: tokens(model.tokens) })}</span>
-              </div>
-              <QuotaBar
-                value={thirdPartyBar(model.tokens)}
-                segments={[{ value: thirdPartyBar(model.tokens), color, label: model.model }]}
-                thin
-              />
-            </li>
-          {/each}
-        </ul>
+      {#if sortedModels.length > 0 || (bucket.third_party_models ?? []).length > 0}
+        <table class="list">
+          <thead><tr><th>{t('models')}</th><th>{t('tokensColumn')}</th>{#if !noQuota}<th>{t('estimatedColumn')}</th>{/if}</tr></thead>
+          <tbody>
+            {#each sortedModels as model (modelKey(model.model, model.gateway))}
+              {@const shown = modelName(model.model, model.gateway)}
+              <tr>
+                <td class="model" title={shown.title}><i class="swatch" style:background={modelColor.get(modelKey(model.model, model.gateway))}></i><span class="model-name">{shown.name}</span>{#if shown.via}<span class="via">{shown.via}</span>{/if}</td>
+                <td class="num muted">{tokens(model.tokens)}</td>
+                {#if !noQuota}<td class="num">{percent(model.used_percent)}</td>{/if}
+              </tr>
+            {/each}
+            {#each bucket.third_party_models ?? [] as model (thirdPartyKey(model.model, model.gateway))}
+              {@const shown = modelName(model.model, model.gateway)}
+              <tr>
+                <td class="model" title={shown.title}><i class="swatch third" style:color={thirdPartyColor.get(thirdPartyKey(model.model, model.gateway)) ?? 'var(--model-other)'}></i><span class="model-name">{shown.name}</span>{#if shown.via}<span class="via">{shown.via}</span>{/if}</td>
+                <td class="num muted">{tokens(model.tokens)}</td>
+                {#if !noQuota}<td class="num muted">—</td>{/if}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
       {/if}
     {/if}
   {/if}
 </section>
-
 <style>
   .card {
     background: var(--surface);
@@ -306,56 +294,7 @@
   .active { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 11.5px; }
   .active .muted { margin-right: 2px; }
   .user { background: var(--track); border-radius: 4px; padding: 0 5px; }
-  .tabs { display: flex; gap: 4px; background: var(--track); border-radius: 8px; padding: 2px; }
-  .tabs button {
-    flex: 1;
-    border: none;
-    background: none;
-    border-radius: 6px;
-    padding: 3px 8px;
-    color: var(--muted);
-    display: flex;
-    justify-content: center;
-    gap: 6px;
-    white-space: nowrap;
-  }
-  .tabs button.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
-  .total { display: grid; gap: 5px; }
-  .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .strong { font-weight: 600; font-size: 15px; }
-  .small { font-size: 11.5px; }
   .empty { margin: 0; }
-  /* Every list takes the card's width and no more, so a long name is cut
-     off instead of pushing its row past the card's padding. The space
-     under a divider matches the card's gap above it. */
-  .members, .models, .devices, .members li, .models li, .devices li { grid-template-columns: minmax(0, 1fr); }
-  .members { list-style: none; margin: 0; padding: 10px 0 0; border-top: 1px solid var(--line); display: grid; gap: 9px; }
-  .members li { display: grid; gap: 4px; }
-  .allot { margin-left: 8px; }
-  .devices { list-style: none; margin: 2px 0 0; padding: 0; display: grid; gap: 4px; }
-  .devices li { display: grid; gap: 3px; }
-  .device-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .models { list-style: none; margin: 0; padding: 10px 0 0; border-top: 1px solid var(--line); display: grid; gap: 9px; }
-  .models li { display: grid; gap: 4px; }
-  .models .muted { margin-right: 8px; }
-  .model { min-width: 0; display: flex; align-items: center; gap: 6px; }
-  .model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* The numbers keep their line; a long model name is cut instead. */
-  .usage { flex: none; white-space: nowrap; }
-  .swatch { width: 8px; height: 8px; border-radius: 2px; flex: none; }
-  .swatch.third { border-radius: 0; height: 2px; background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 5px); }
-  .third-usage { color: var(--muted); }
-  .via {
-    flex: none;
-    font-size: 10px;
-    letter-spacing: .04em;
-    color: var(--muted);
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 0 4px;
-  }
-  /* The dashed swatch has no text baseline to line the row up by. */
-  .third-list .row { align-items: center; }
   .name { display: flex; align-items: center; gap: 6px; }
   .member { border: none; background: none; padding: 0; color: inherit; }
   .member:hover:not(:disabled) { text-decoration: underline; }
@@ -366,12 +305,28 @@
     border-radius: 4px;
     padding: 0 4px;
   }
-  .tag {
-    font-size: 10.5px;
-    color: var(--warn);
-    background: var(--warn-soft);
-    border-radius: 4px;
-    padding: 1px 5px;
-    margin-right: 6px;
-  }
+  .swatch { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+  .swatch.third { border-radius: 0; height: 2px; background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 5px); }
+  .model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .via { flex: none; font-size: 10px; letter-spacing: .04em; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+  .device-name { overflow: hidden; text-overflow: ellipsis; }
+  .windows { display: grid; gap: 0; }
+  .window { display: grid; gap: 4px; text-align: left; border: none; border-radius: 0; background: none; padding: 9px 0; border-top: 1px solid var(--line); font: inherit; color: inherit; cursor: default; }
+  .window:first-child { border-top: none; padding-top: 0; }
+  .window:not(:disabled) { cursor: pointer; }
+  .window.selected .w1 > span:first-child { color: var(--accent); }
+  .w1 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .remain { font-size: 20px; font-weight: 600; }
+  .remain small { font-size: 11px; font-weight: normal; margin-left: 4px; }
+  .pace { font-size: 11.5px; color: var(--muted); }
+  .pace.out { color: var(--warn); }
+  .w2 { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+  table.list { width: 100%; border-collapse: collapse; table-layout: auto; font-size: 12px; }
+  table.list th { font-weight: normal; font-size: 11px; color: var(--muted); text-align: right; padding: 3px 0 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.list td { padding: 4px 0 4px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  table.list th:first-child, table.list td:first-child { text-align: left; padding-left: 0; }
+  table.list tr.sub td { border-bottom: none; padding-top: 0; font-size: 11.5px; }
+  table.list td.model { display: flex; align-items: center; gap: 6px; max-width: 190px; }
+  table.list td.device-name { max-width: 160px; }
+  td.warn { color: var(--warn); }
 </style>
