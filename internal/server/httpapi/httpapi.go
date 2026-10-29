@@ -47,6 +47,7 @@ func New(store *storage.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET "+syncapi.PathOverview, s.authed(s.overview))
 	mux.HandleFunc("POST "+syncapi.PathInvite, s.authed(s.invite))
 	mux.HandleFunc("POST "+syncapi.PathAccounts+"{id}/leave", s.authed(s.leaveAccount))
+	mux.HandleFunc("POST "+syncapi.PathAccounts+"{id}/join", s.authed(s.joinAccount))
 	mux.HandleFunc("GET "+syncapi.PathAccounts+"{id}/capacity", s.authed(s.accountCapacity))
 	mux.HandleFunc("GET "+syncapi.PathPeople+"{id}/usage", s.authed(s.memberUsage))
 	return mux
@@ -296,7 +297,8 @@ func (s *Server) invite(w http.ResponseWriter, r *http.Request) {
 
 // leaveAccount takes the member out of an account's allotment and off their
 // overview. The membership stays at weight 0, so signing in to the account
-// again does not add them back; an admin can restore the weight.
+// again does not add them back; joinAccount does, or an admin can restore
+// the weight.
 func (s *Server) leaveAccount(w http.ResponseWriter, r *http.Request) {
 	d := deviceFrom(r)
 	id := r.PathValue("id")
@@ -307,11 +309,27 @@ func (s *Server) leaveAccount(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, "load account", err)
 		return
 	}
-	if err := s.store.SetShareWeight(r.Context(), id, d.PersonID, 0); err != nil {
+	if err := s.store.LeaveAccount(r.Context(), id, d.PersonID); err != nil {
 		s.internalError(w, "leave account", err)
 		return
 	}
 	s.log.Info("member left account", "person", d.Person.DisplayName, "account", id)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// joinAccount puts the member back on an account they left. An account an
+// admin removed them from stays closed to them.
+func (s *Server) joinAccount(w http.ResponseWriter, r *http.Request) {
+	d := deviceFrom(r)
+	id := r.PathValue("id")
+	if err := s.store.JoinAccount(r.Context(), id, d.PersonID); errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "account not left by this member")
+		return
+	} else if err != nil {
+		s.internalError(w, "join account", err)
+		return
+	}
+	s.log.Info("member joined account again", "person", d.Person.DisplayName, "account", id)
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 

@@ -360,6 +360,10 @@ func (s *Service) LeaveAccount(ctx context.Context, accountID string) error {
 	return s.agent.LeaveAccount(ctx, accountID)
 }
 
+func (s *Service) JoinAccount(ctx context.Context, accountID string) error {
+	return s.agent.JoinAccount(ctx, accountID)
+}
+
 func (s *Service) Refresh() {
 	s.agent.Refresh()
 }

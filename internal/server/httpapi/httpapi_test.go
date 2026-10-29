@@ -805,6 +805,82 @@ func TestLeaveAccount(t *testing.T) {
 	}
 }
 
+// A member who left an account can join it again, and gets their allotment
+// back; one an admin removed cannot.
+func TestJoinAccountAgainAfterLeaving(t *testing.T) {
+	ctx := context.Background()
+	store := storagetest.New(t)
+	srv := httptest.NewServer(httpapi.New(store, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer srv.Close()
+
+	alice := pair(t, store, srv.URL, "alice")
+	bob := pair(t, store, srv.URL, "bob")
+	now := time.Now().UTC().Truncate(time.Second)
+	resets := now.Add(time.Hour)
+	sync := syncapi.SyncRequest{Version: syncapi.Version,
+		Observations: []syncapi.Observation{{Provider: "anthropic", AccountRefHash: "max", Hint: "ma***", ObservedAt: now}},
+		Snapshots: []syncapi.Snapshot{{Provider: "anthropic", AccountRefHash: "max", Source: "claude-statusline", ObservedAt: now,
+			Buckets: []syncapi.Bucket{{Key: "five_hour", UsedPercent: ptr(10.0), ResetsAt: &resets, WindowMinutes: ptr(300)}}}}}
+	for _, c := range []client{alice, bob} {
+		if st := c.do("POST", syncapi.PathSync, sync, nil); st != http.StatusOK {
+			t.Fatalf("sync = %d", st)
+		}
+	}
+	accounts, err := store.Accounts(ctx)
+	if err != nil || len(accounts) != 1 {
+		t.Fatalf("accounts = %+v, %v", accounts, err)
+	}
+	id := accounts[0].ID
+	overview := func(c client) syncapi.Overview {
+		t.Helper()
+		var ov syncapi.Overview
+		if st := c.do("GET", syncapi.PathOverview, nil, &ov); st != http.StatusOK {
+			t.Fatalf("overview = %d", st)
+		}
+		return ov
+	}
+
+	if st := bob.do("POST", syncapi.PathAccounts+id+"/join", nil, nil); st != http.StatusNotFound {
+		t.Errorf("joining an account never left = %d, want 404", st)
+	}
+	if st := bob.do("POST", syncapi.PathAccounts+id+"/leave", nil, nil); st != http.StatusOK {
+		t.Fatalf("leave = %d", st)
+	}
+	if ov := overview(bob); len(ov.Accounts) != 0 || len(ov.LeftAccounts) != 1 || ov.LeftAccounts[0].ID != id {
+		t.Fatalf("bob's overview after leaving = %+v; want no accounts and the one he left", ov)
+	}
+	if st := bob.do("POST", syncapi.PathAccounts+id+"/join", nil, nil); st != http.StatusOK {
+		t.Fatalf("join = %d", st)
+	}
+	if ov := overview(bob); len(ov.Accounts) != 1 || len(ov.LeftAccounts) != 0 {
+		t.Fatalf("bob's overview after joining = %+v; want the account back", ov)
+	}
+	for _, m := range overview(alice).Accounts[0].Buckets[0].Members {
+		if m.AllottedPercent != 50 {
+			t.Errorf("%s allotted %v, want 50 after bob joined again", m.Name, m.AllottedPercent)
+		}
+	}
+
+	// An admin's removal is not the member's to undo.
+	people, err := store.Persons(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range people {
+		if p.DisplayName == "bob" {
+			if err := store.SetShareWeight(ctx, id, p.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if st := bob.do("POST", syncapi.PathAccounts+id+"/join", nil, nil); st != http.StatusNotFound {
+		t.Errorf("joining after an admin removed him = %d, want 404", st)
+	}
+	if ov := overview(bob); len(ov.LeftAccounts) != 0 {
+		t.Errorf("an admin's removal listed as left: %+v", ov.LeftAccounts)
+	}
+}
+
 // Claude's plan comes from usage readings, which ask Anthropic: a newer one
 // changes it, an older one replayed by a resync does not, and a plain "max"
 // keeps the tier. claude auth status reports the plan stored with the

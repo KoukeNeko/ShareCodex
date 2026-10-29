@@ -83,7 +83,7 @@
     {/if}
   </section>
 
-  {#if app.paired && (app.overview?.accounts ?? []).length > 0}
+  {#if app.paired && ((app.overview?.accounts ?? []).length > 0 || (app.overview?.left_accounts ?? []).length > 0)}
     <section>
       <h2>{t('accounts')}</h2>
       {#each app.overview?.accounts ?? [] as a (a.id)}
@@ -101,6 +101,12 @@
             <button onclick={() => (leavingAccount = a.id)} disabled={busy}>{t('leave')}</button>
           </div>
         {/if}
+      {/each}
+      {#each app.overview?.left_accounts ?? [] as a (a.id)}
+        <div class="row">
+          <span class="account-name muted">{providerName(a.provider)} {a.label}</span>
+          <button onclick={() => run(() => Desktop.JoinAccount(a.id))} disabled={busy}>{t('join')}</button>
+        </div>
       {/each}
     </section>
   {/if}

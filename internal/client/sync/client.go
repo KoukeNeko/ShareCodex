@@ -127,6 +127,15 @@ func (c *Client) LeaveAccount(ctx context.Context, accountID string) error {
 	return err
 }
 
+// JoinAccount puts this person back on an account they left.
+func (c *Client) JoinAccount(ctx context.Context, accountID string) error {
+	err := c.do(ctx, http.MethodPost, syncapi.PathAccounts+url.PathEscape(accountID)+"/join", nil, &struct{}{})
+	if errors.Is(err, errNotFound) {
+		return ErrServerTooOld
+	}
+	return err
+}
+
 var (
 	errForbidden = errors.New("forbidden")
 	errNotFound  = errors.New("server returned 404 Not Found")

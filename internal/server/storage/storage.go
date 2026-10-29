@@ -543,9 +543,59 @@ func (s *Store) SetAccountLabel(ctx context.Context, id, label string) error {
 func (s *Store) SetShareWeight(ctx context.Context, accountID, personID string, weight float64) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO memberships (account_id, person_id, share_weight) VALUES ($1, $2, $3)
-		ON CONFLICT (account_id, person_id) DO UPDATE SET share_weight = excluded.share_weight`,
+		ON CONFLICT (account_id, person_id) DO UPDATE SET share_weight = excluded.share_weight, left_at = NULL`,
 		accountID, personID, weight)
 	return err
+}
+
+// LeaveAccount takes a member out of an account's allotment at their own
+// request. The membership stays at weight 0, so using the account again does
+// not add them back; JoinAccount does.
+func (s *Store) LeaveAccount(ctx context.Context, accountID, personID string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO memberships (account_id, person_id, share_weight, left_at) VALUES ($1, $2, 0, now())
+		ON CONFLICT (account_id, person_id) DO UPDATE SET share_weight = 0, left_at = now()`,
+		accountID, personID)
+	return err
+}
+
+// JoinAccount puts back a member who left an account, with the default
+// weight. A member an admin removed (weight 0 without leaving) stays out.
+func (s *Store) JoinAccount(ctx context.Context, accountID, personID string) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE memberships SET share_weight = 1, left_at = NULL
+		WHERE account_id = $1 AND person_id = $2 AND left_at IS NOT NULL`, accountID, personID)
+	if err != nil {
+		return err
+	}
+	if rowsAffected(res) == 0 {
+		return fmt.Errorf("account %q left by the member: %w", accountID, ErrNotFound)
+	}
+	return nil
+}
+
+// LeftAccounts lists the accounts a member left, in the order accounts are
+// listed.
+func (s *Store) LeftAccounts(ctx context.Context, personID string) ([]account.Account, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, a.provider, a.label FROM memberships m JOIN accounts a ON a.id = m.account_id
+		WHERE m.person_id = $1 AND m.left_at IS NOT NULL
+		ORDER BY a.position NULLS LAST, a.provider, a.label`, personID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []account.Account
+	for rows.Next() {
+		var a account.Account
+		var provider string
+		if err := rows.Scan(&a.ID, &provider, &a.Label); err != nil {
+			return nil, err
+		}
+		a.Provider = account.Provider(provider)
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // DeleteAccount removes an account with everything recorded on it: its

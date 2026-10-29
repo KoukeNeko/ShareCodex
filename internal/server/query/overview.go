@@ -116,6 +116,16 @@ func Overview(ctx context.Context, st *storage.Store, viewerPersonID string, now
 		out.You = &you
 	}
 
+	if viewerPersonID != "" {
+		left, err := st.LeftAccounts(ctx, viewerPersonID)
+		if err != nil {
+			return syncapi.Overview{}, err
+		}
+		for _, a := range left {
+			out.LeftAccounts = append(out.LeftAccounts, syncapi.LeftAccount{ID: a.ID, Provider: string(a.Provider), Label: a.Label})
+		}
+	}
+
 	// The accounts the viewer is signed into come first.
 	sort.SliceStable(out.Accounts, func(i, j int) bool {
 		return usedByViewer(out.Accounts[i]) && !usedByViewer(out.Accounts[j])

@@ -20,7 +20,7 @@ const (
 	PathSync     = "/internal/api/v1/sync"
 	PathOverview = "/internal/api/v1/overview"
 	PathInvite   = "/internal/api/v1/invite"
-	// PathAccounts prefixes per-account actions: <id>/leave.
+	// PathAccounts prefixes per-account actions: <id>/leave, <id>/join.
 	PathAccounts = "/internal/api/v1/accounts/"
 	PathJoin     = "/join/"
 	// PathPeople prefixes per-member reads: <id>/usage.
@@ -161,6 +161,16 @@ type Overview struct {
 	// DashboardPublished is set once an admin publishes the read-only
 	// dashboard at /dashboard; older servers never set it.
 	DashboardPublished bool `json:"dashboard_published,omitempty"`
+	// LeftAccounts are the accounts the viewer left, which they can join
+	// again; older servers never set it.
+	LeftAccounts []LeftAccount `json:"left_accounts,omitempty"`
+}
+
+// LeftAccount is an account the viewer left.
+type LeftAccount struct {
+	ID       string `json:"id"`
+	Provider string `json:"provider"`
+	Label    string `json:"label"`
 }
 
 // PersonalUsage sums the viewer's requests since the start of their day

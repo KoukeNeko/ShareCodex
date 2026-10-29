@@ -251,6 +251,24 @@ func (a *Agent) LeaveAccount(ctx context.Context, accountID string) error {
 	return nil
 }
 
+// JoinAccount puts this person back on an account they left.
+func (a *Agent) JoinAccount(ctx context.Context, accountID string) error {
+	a.mu.Lock()
+	client, revoked := a.client, a.revoked
+	a.mu.Unlock()
+	if client == nil {
+		return errors.New("join a server first")
+	}
+	if revoked {
+		return sync.ErrRevoked
+	}
+	if err := client.JoinAccount(ctx, accountID); err != nil {
+		return err
+	}
+	a.Refresh()
+	return nil
+}
+
 // Leave forgets the server on this device. Usage already uploaded stays on
 // the server; an admin revokes the device there.
 func (a *Agent) Leave() error {
