@@ -220,7 +220,7 @@
         <p class="banner error">{t('revoked')}</p>
       {/if}
       {#if !app.paired || app.revoked}
-        <JoinForm />
+        <JoinForm {app} />
       {/if}
 
       {#each issues as p (p.provider)}

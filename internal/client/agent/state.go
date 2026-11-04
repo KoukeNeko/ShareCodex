@@ -36,6 +36,9 @@ func (a *Agent) State(ctx context.Context) State {
 		ModelSort:     a.settings.ModelSort,
 		Update:        a.update,
 	}
+	if l := a.settings.Left; l != nil {
+		st.LeftServerURL, st.LeftPersonName = l.ServerURL, l.PersonName
+	}
 	st.Pinned = []string{}
 	for _, w := range a.settings.Widgets {
 		st.Pinned = append(st.Pinned, w.AccountID)

@@ -128,7 +128,9 @@ func batchRequest(items []storage.OutboxItem) (syncapi.SyncRequest, error) {
 	return req, nil
 }
 
-// Join pairs this device using an admin's join link.
+// Join pairs this device using an admin's join link. Join links are single
+// use, so a spent link to the server this device left joins it again as
+// the device kept from then.
 func (a *Agent) Join(ctx context.Context, link string) error {
 	deviceName, err := os.Hostname()
 	if err != nil || deviceName == "" {
@@ -137,6 +139,14 @@ func (a *Agent) Join(ctx context.Context, link string) error {
 	deviceName = strings.TrimSuffix(deviceName, ".local")
 
 	resp, base, err := sync.Pair(ctx, link, deviceName, runtime.GOOS)
+	if errors.Is(err, sync.ErrInvalidInvite) {
+		a.mu.Lock()
+		left := a.settings.Left
+		a.mu.Unlock()
+		if linkBase, _, perr := sync.ParseJoinLink(link); perr == nil && left != nil && sameServer(linkBase, left.ServerURL) {
+			return a.Rejoin(ctx)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -146,6 +156,14 @@ func (a *Agent) Join(ctx context.Context, link string) error {
 
 	a.mu.Lock()
 	previous := a.settings.DeviceID
+	if a.settings.Left != nil {
+		if a.settings.Left.DeviceID != resp.DeviceID {
+			if err := secret.DeleteToken(a.settings.Left.DeviceID); err != nil {
+				a.log.Warn("remove left device token", "err", err)
+			}
+		}
+		a.settings.Left = nil
+	}
 	a.settings.ServerURL = base
 	a.settings.DeviceID = resp.DeviceID
 	a.settings.DeviceName = deviceName
@@ -269,11 +287,19 @@ func (a *Agent) JoinAccount(ctx context.Context, accountID string) error {
 	return nil
 }
 
-// Leave forgets the server on this device. Usage already uploaded stays on
-// the server; an admin revokes the device there.
+// Leave stops this device syncing with its server. Usage already uploaded
+// stays on the server; an admin revokes the device there. The device token
+// is kept, so Rejoin can join the same server again without a new join
+// link.
 func (a *Agent) Leave() error {
 	a.mu.Lock()
-	deviceID := a.settings.DeviceID
+	previous := a.settings.Left
+	if a.settings.Paired() {
+		a.settings.Left = &settings.LeftServer{
+			ServerURL: a.settings.ServerURL, DeviceID: a.settings.DeviceID,
+			PersonID: a.settings.PersonID, PersonName: a.settings.PersonName,
+		}
+	}
 	a.settings.ServerURL, a.settings.DeviceID, a.settings.PersonID, a.settings.PersonName = "", "", "", ""
 	st := a.settings
 	a.client, a.overview, a.revoked, a.syncErr, a.overviewErr, a.lastSync = nil, nil, false, "", "", nil
@@ -283,8 +309,76 @@ func (a *Agent) Leave() error {
 		return err
 	}
 	a.changed()
-	if deviceID == "" {
-		return nil
+	if previous != nil && (st.Left == nil || previous.DeviceID != st.Left.DeviceID) {
+		return secret.DeleteToken(previous.DeviceID)
 	}
-	return secret.DeleteToken(deviceID)
+	return nil
+}
+
+// ErrRejoinRevoked means the device left can no longer join its server
+// again: an admin revoked it, so only a new join link brings it back.
+var ErrRejoinRevoked = errors.New("this device was revoked by an admin after it left; ask an admin or another of your devices for a new join link")
+
+// Rejoin joins the server this device last left again, as the same device.
+func (a *Agent) Rejoin(ctx context.Context) error {
+	a.mu.Lock()
+	left := a.settings.Left
+	a.mu.Unlock()
+	if left == nil {
+		return errors.New("this device has not left a server")
+	}
+	token, err := secret.Token(left.DeviceID)
+	if err != nil {
+		return fmt.Errorf("device token unavailable; join with a new join link: %w", err)
+	}
+	client := sync.NewClient(left.ServerURL, token)
+	y, m, d := time.Now().Date()
+	if _, err := client.Overview(ctx, time.Date(y, m, d, 0, 0, 0, 0, time.Local)); errors.Is(err, sync.ErrRevoked) {
+		a.forgetLeft(left)
+		return ErrRejoinRevoked
+	} else if err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	if a.settings.Left != left {
+		a.mu.Unlock()
+		return errors.New("the join changed meanwhile; try again")
+	}
+	a.settings.ServerURL, a.settings.DeviceID = left.ServerURL, left.DeviceID
+	a.settings.PersonID, a.settings.PersonName = left.PersonID, left.PersonName
+	a.settings.Left = nil
+	st := a.settings
+	a.client = client
+	a.revoked, a.syncErr, a.overviewErr, a.overview = false, "", "", nil
+	a.mu.Unlock()
+
+	if err := settings.Save(st); err != nil {
+		return err
+	}
+	a.Refresh()
+	return nil
+}
+
+// forgetLeft drops a left server that can no longer be joined again.
+func (a *Agent) forgetLeft(left *settings.LeftServer) {
+	a.mu.Lock()
+	if a.settings.Left != left {
+		a.mu.Unlock()
+		return
+	}
+	a.settings.Left = nil
+	st := a.settings
+	a.mu.Unlock()
+	if err := settings.Save(st); err != nil {
+		a.log.Warn("save settings", "err", err)
+	}
+	if err := secret.DeleteToken(left.DeviceID); err != nil {
+		a.log.Warn("remove left device token", "err", err)
+	}
+	a.changed()
+}
+
+func sameServer(a, b string) bool {
+	return strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(b, "/"))
 }

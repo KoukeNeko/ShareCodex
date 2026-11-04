@@ -57,13 +57,17 @@ type ProviderState struct {
 
 // State is everything the popup renders.
 type State struct {
-	Version        string          `json:"version"`
-	Paired         bool            `json:"paired"`
-	Revoked        bool            `json:"revoked"`
-	PersonID       string          `json:"person_id"`
-	PersonName     string          `json:"person_name"`
-	DeviceName     string          `json:"device_name"`
-	ServerURL      string          `json:"server_url"`
+	Version    string `json:"version"`
+	Paired     bool   `json:"paired"`
+	Revoked    bool   `json:"revoked"`
+	PersonID   string `json:"person_id"`
+	PersonName string `json:"person_name"`
+	DeviceName string `json:"device_name"`
+	ServerURL  string `json:"server_url"`
+	// LeftServerURL and LeftPersonName name the server this device left,
+	// which Rejoin joins again.
+	LeftServerURL  string          `json:"left_server_url,omitempty"`
+	LeftPersonName string          `json:"left_person_name,omitempty"`
 	Providers      []ProviderState `json:"providers"`
 	PendingUploads int             `json:"pending_uploads"`
 	LastSyncAt     *time.Time      `json:"last_sync_at,omitempty"`

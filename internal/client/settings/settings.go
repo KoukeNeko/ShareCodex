@@ -19,6 +19,11 @@ type Settings struct {
 	DeviceName string `json:"device_name,omitempty"`
 	PersonID   string `json:"person_id,omitempty"`
 	PersonName string `json:"person_name,omitempty"`
+	// Left is the server this device last left. Its device token stays in
+	// the keychain, so the person can join again without a new join link:
+	// join links are single use, and the one this device joined with is
+	// spent.
+	Left *LeftServer `json:"left,omitempty"`
 	// StatusLine is Claude Code's statusLine setting from before ShareCodex
 	// installed its shim; the shim chains to it and Restore puts it back.
 	StatusLine    *SavedStatusLine `json:"status_line,omitempty"`
@@ -56,6 +61,14 @@ type Widget struct {
 	// Height is what the user resized the window to; 0 fits it to its
 	// card.
 	Height int `json:"height,omitempty"`
+}
+
+// LeftServer is the join a device left, kept so it can be restored.
+type LeftServer struct {
+	ServerURL  string `json:"server_url"`
+	DeviceID   string `json:"device_id"`
+	PersonID   string `json:"person_id,omitempty"`
+	PersonName string `json:"person_name,omitempty"`
 }
 
 type SavedStatusLine struct {

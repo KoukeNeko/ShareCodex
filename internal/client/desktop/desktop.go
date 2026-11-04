@@ -356,6 +356,10 @@ func (s *Service) Leave() error {
 	return s.agent.Leave()
 }
 
+func (s *Service) Rejoin(ctx context.Context) error {
+	return s.agent.Rejoin(ctx)
+}
+
 func (s *Service) LeaveAccount(ctx context.Context, accountID string) error {
 	return s.agent.LeaveAccount(ctx, accountID)
 }
