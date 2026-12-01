@@ -46,8 +46,8 @@ until a quota reading arrives.
 ## See it in action
 
 <p align="center">
-  <img src="docs/images/popup-light.png" width="49%" alt="Desktop popup, light">
-  <img src="docs/images/popup-dark.png" width="49%" alt="Desktop popup, dark">
+  <img src="docs/images/popup-light.png" width="49%" alt="Desktop popup, accounts">
+  <img src="docs/images/popup-dark.png" width="49%" alt="Desktop popup, my usage, dark">
 </p>
 
 <p align="center">

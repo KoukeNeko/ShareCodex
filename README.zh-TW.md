@@ -43,8 +43,8 @@ ChatGPT 網頁聊天，也不計算對話內容經過加密的 Antigravity IDE�
 ## 實際畫面
 
 <p align="center">
-  <img src="docs/images/popup-light.png" width="49%" alt="桌面 popup（淺色）">
-  <img src="docs/images/popup-dark.png" width="49%" alt="桌面 popup（深色）">
+  <img src="docs/images/popup-light.png" width="49%" alt="桌面 popup 帳號">
+  <img src="docs/images/popup-dark.png" width="49%" alt="桌面 popup 我的用量（深色）">
 </p>
 
 <p align="center">
