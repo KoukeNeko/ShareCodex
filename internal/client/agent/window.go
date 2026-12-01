@@ -42,6 +42,28 @@ func (a *Agent) SetFineChart(enabled bool) error {
 	return nil
 }
 
+// SetNotifications saves which notifications to send: low is the remaining
+// percent that notifies a window is low, 0 to turn that off.
+func (a *Agent) SetNotifications(low int, reset, syncing bool) error {
+	if low < 0 || low > 50 {
+		return fmt.Errorf("unsupported low threshold %d", low)
+	}
+	if low == 0 {
+		low = -1
+	}
+	a.mu.Lock()
+	a.settings.NotifyLow = low
+	a.settings.NoResetNotice = !reset
+	a.settings.NoSyncNotice = !syncing
+	st := a.settings
+	a.mu.Unlock()
+	if err := settings.Save(st); err != nil {
+		return err
+	}
+	a.changed()
+	return nil
+}
+
 // accountSorts are the orders the popup can list accounts in; see
 // settings.Settings.AccountSort.
 var accountSorts = []string{"", "five_hour", "weekly", "custom"}

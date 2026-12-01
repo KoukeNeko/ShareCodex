@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/skip2/go-qrcode"
 
 	"github.com/KoukeNeko/ShareCodex/internal/client/secret"
 	"github.com/KoukeNeko/ShareCodex/internal/client/settings"
@@ -60,7 +63,19 @@ func (a *Agent) syncOnce(ctx context.Context) error {
 	case uploadErr == nil:
 		a.overviewErr = ""
 	}
+	var notices []Notification
+	if overviewErr == nil && uploadErr == nil {
+		notices = quotaNotices(a.overview, &a.notified, notifyLow(a.settings.NotifyLow), !a.settings.NoResetNotice, a.language(), now)
+	}
+	if !errors.Is(uploadErr, sync.ErrRevoked) {
+		notices = append(notices, syncNotice(&a.notified, a.syncErr, !a.settings.NoSyncNotice, a.language(), now)...)
+	}
 	a.mu.Unlock()
+	if a.OnNotify != nil {
+		for _, n := range notices {
+			a.OnNotify(n)
+		}
+	}
 	if uploadErr != nil {
 		a.log.Warn("sync failed", "err", uploadErr)
 	}
@@ -172,6 +187,9 @@ func (a *Agent) Join(ctx context.Context, link string) error {
 type Invite struct {
 	Link      string    `json:"link"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// QR is the link as a QR code, a PNG data URL, for a phone's camera
+	// to carry it to another device.
+	QR string `json:"qr"`
 }
 
 // CreateInvite asks the server for a join link that adds another device
@@ -190,7 +208,12 @@ func (a *Agent) CreateInvite(ctx context.Context) (Invite, error) {
 	if err != nil {
 		return Invite{}, err
 	}
-	return Invite{Link: strings.TrimRight(base, "/") + syncapi.PathJoin + resp.Code, ExpiresAt: resp.ExpiresAt}, nil
+	link := strings.TrimRight(base, "/") + syncapi.PathJoin + resp.Code
+	png, err := qrcode.Encode(link, qrcode.Medium, 256)
+	if err != nil {
+		return Invite{}, fmt.Errorf("draw the join link's QR code: %w", err)
+	}
+	return Invite{Link: link, ExpiresAt: resp.ExpiresAt, QR: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}, nil
 }
 
 // MemberUsage fetches one member's usage over a period (24h, 7d or 30d) for
@@ -287,4 +310,76 @@ func (a *Agent) Leave() error {
 		return nil
 	}
 	return secret.DeleteToken(deviceID)
+}
+
+// joinedClient is the client for the server this device joined, or why
+// there is none.
+func (a *Agent) joinedClient() (*sync.Client, error) {
+	a.mu.Lock()
+	client, revoked := a.client, a.revoked
+	a.mu.Unlock()
+	if client == nil {
+		return nil, errors.New("join a server first")
+	}
+	if revoked {
+		return nil, sync.ErrRevoked
+	}
+	return client, nil
+}
+
+// UsageReport fetches a member's usage report over a period (24h, 7d, 30d
+// or 90d), binned in the viewer's IANA time zone and narrowed to one device
+// or product when given.
+func (a *Agent) UsageReport(ctx context.Context, personID, period, zone, deviceID, product string) (syncapi.UsageReport, error) {
+	client, err := a.joinedClient()
+	if err != nil {
+		return syncapi.UsageReport{}, err
+	}
+	return client.UsageReport(ctx, personID, period, zone, deviceID, product)
+}
+
+// Members lists the server's members with their devices.
+func (a *Agent) Members(ctx context.Context) ([]syncapi.Member, error) {
+	client, err := a.joinedClient()
+	if err != nil {
+		return nil, err
+	}
+	return client.Members(ctx)
+}
+
+// RevokeDevice revokes another of this person's devices, such as a lost one,
+// or as the admin any member's.
+func (a *Agent) RevokeDevice(ctx context.Context, deviceID string) error {
+	client, err := a.joinedClient()
+	if err != nil {
+		return err
+	}
+	return client.RevokeDevice(ctx, deviceID)
+}
+
+// TransferAdmin hands the admin role to another member.
+func (a *Agent) TransferAdmin(ctx context.Context, personID string) error {
+	client, err := a.joinedClient()
+	if err != nil {
+		return err
+	}
+	return client.TransferAdmin(ctx, personID)
+}
+
+// Invites lists this person's join links from the last week.
+func (a *Agent) Invites(ctx context.Context) ([]syncapi.InviteInfo, error) {
+	client, err := a.joinedClient()
+	if err != nil {
+		return nil, err
+	}
+	return client.Invites(ctx)
+}
+
+// DeleteInvite withdraws one of this person's unused join links.
+func (a *Agent) DeleteInvite(ctx context.Context, id string) error {
+	client, err := a.joinedClient()
+	if err != nil {
+		return err
+	}
+	return client.DeleteInvite(ctx, id)
 }

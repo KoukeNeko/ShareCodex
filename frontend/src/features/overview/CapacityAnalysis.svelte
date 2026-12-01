@@ -4,6 +4,7 @@
   import { t, type MessageKey } from '../../lib/i18n.svelte'
   import DateRangePicker from '../../components/DateRangePicker.svelte'
   import CapacityChart from './CapacityChart.svelte'
+  import { limitKindText, quotaLimitKinds } from '../../lib/limits'
 
   let { accountId }: { accountId: string } = $props()
 
@@ -24,15 +25,7 @@
     separate_max5: 'scenarioSeparateMax5',
     shared_max20: 'scenarioSharedMax20',
   }
-  const kindText: Record<string, MessageKey> = {
-    '5h': 'limitKind5h',
-    weekly: 'limitKindWeekly',
-    'model-specific': 'limitKindModelSpecific',
-    overload: 'limitKindOverload',
-    provider429: 'limitKindProvider429',
-    auth: 'limitKindAuth',
-    unknown: 'limitKindUnknown',
-  }
+  const kindText = limitKindText
   const evidenceText: Record<string, MessageKey> = {
     five_hour: 'limitEvidenceFiveHour',
     seven_day: 'limitEvidenceSevenDay',
@@ -56,6 +49,8 @@
     range = null
   }
   let report = $state<CapacityReport | null>(null)
+  // The calibration and the windows behind the summary, opened on request.
+  let showRaw = $state(false)
   let error = $state('')
 
   // Fetches again when the span changes; the last answer stays up meanwhile,
@@ -125,9 +120,11 @@
 {/snippet}
 
 <div class="periods">
-  {#each periods as p (p)}
-    <button class:active={!range && period === p} onclick={() => pick(p)}>{periodLabel(p)}</button>
-  {/each}
+  <span class="seg sm">
+    {#each periods as p (p)}
+      <button aria-pressed={!range && period === p} onclick={() => pick(p)}>{periodLabel(p)}</button>
+    {/each}
+  </span>
   <DateRangePicker {range} onapply={(from, to) => (range = { from, to })} />
 </div>
 
@@ -136,6 +133,37 @@
 {:else if !report}
   <p class="muted">{t('loading')}</p>
 {:else}
+  {@const observed = report.windows ?? []}
+  {@const atLimit = observed.filter((w) => w.saturated || w.limit_hit).length}
+  <section class="panel summary">
+    {#if observed.length > 0}
+      <div class="verdict num" class:ok={atLimit === 0}>{t('capacityVerdict', { windows: observed.length, hits: atLimit })}</div>
+    {/if}
+    <div class="stat num">
+      <div><span>{t('fiveHourPeak')}</span><b>{observed.length ? percent(Math.max(...observed.map((w) => w.max_percent))) : '—'}</b></div>
+      <div><span>{t('limitHits')}</span><b>{(report.limit_hits ?? []).filter((h) => quotaLimitKinds.includes(h.kind)).length}</b></div>
+      <div><span>{t('estCost')}</span><b>{usd(report.demand.cost_usd)}</b></div>
+    </div>
+  </section>
+  {#if (report.scenarios ?? []).length > 0}
+    <div class="sec"><span>{t('scenarios')}</span><span>{t('limitHits')}</span></div>
+    <section class="panel rows num">
+      {#each report.scenarios as s (s.id)}
+        {@const r = s.five_hour}
+        <div class="r">
+          <span class="k">{label(scenarioText, s.id)}<small>{r.basis === 'insufficient' ? label(basisText, r.basis) : label(fitText, r.fit ?? '')}</small></span>
+          {#if r.basis !== 'insufficient'}
+            <span class="sbar"><i class={r.fit ?? ''} style:width="{r.windows ? (r.hit_windows / r.windows) * 100 : 0}%"></i></span>
+            <span class="v">{r.hit_windows} / {r.windows}</span>
+          {/if}
+        </div>
+      {/each}
+    </section>
+  {/if}
+  <section class="panel rows">
+    <button class="r" aria-expanded={showRaw} onclick={() => (showRaw = !showRaw)}><span class="k">{t('capacityDetails')}</span><span class="chev">{showRaw ? '⌃' : '›'}</span></button>
+  </section>
+  {#if showRaw}
   <section class="card stats">
     <div class="stat-col">
       <span class="muted small">{t('totalTokens')}</span>
@@ -378,17 +406,11 @@
     {/each}
     <p class="muted small">{t('replayNote')}</p>
   {/if}
+  {/if}
 {/if}
 
 <style>
   .periods { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-bottom: 8px; }
-  .periods button {
-    font-size: 11.5px;
-    padding: 1px 8px;
-    border-radius: 999px;
-    color: var(--muted);
-  }
-  .periods button.active { color: var(--text); border-color: var(--accent); }
   .card {
     background: var(--surface);
     border: 1px solid var(--line);
@@ -428,5 +450,17 @@
   .tag.over { color: var(--danger); background: var(--line); }
   .tag.insufficient, .tag.off { color: var(--muted); background: var(--line); }
   details { display: grid; gap: 6px; min-width: 0; }
+  .summary { padding: 12px 14px 0; display: grid; gap: 9px; margin-bottom: 8px; }
+  .summary .stat { margin: 0 -14px; border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .summary .stat div { padding: 10px 12px; display: grid; gap: 1px; }
+  .summary .stat div + div { border-left: 1px solid var(--line); }
+  .summary .stat span { font-size: 10.5px; color: var(--muted); }
+  .summary .stat b { font-size: 15px; font-weight: 600; }
+  .rows { margin-bottom: 8px; }
+  .sec { margin-bottom: 4px; }
+  .sbar { width: 90px; height: 5px; border-radius: 3px; background: var(--track); position: relative; overflow: hidden; flex: none; }
+  .sbar i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--ok); }
+  .sbar i.borderline { background: var(--warn); }
+  .sbar i.over { background: var(--danger); }
   summary { cursor: pointer; }
 </style>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Events } from '@wailsio/runtime'
-  import AccountCard from '../overview/AccountCard.svelte'
+  import AccountHero from '../accounts/AccountHero.svelte'
   import { Desktop, errorMessage, type State } from '../../lib/api'
   import { setLocale, t } from '../../lib/i18n.svelte'
 
@@ -43,9 +43,7 @@
 <main>
 <div bind:this={box}>
   {#if account}
-    <AccountCard id={account.id} provider={account.provider} label={account.label} planType={account.plan_type}
-      buckets={account.buckets ?? []} usage={account.usage} activeUsers={account.active_users ?? []} {now} fineChart={app?.fine_chart} modelSort={app?.model_sort}
-      onClose={close} />
+    <AccountHero {account} {now} modelSort={app?.model_sort} onClose={close} />
   {:else}
     <section class="gone">
       <span class={loadError ? 'error' : 'muted'}>{loadError || (app ? t('accountGone') : t('loading'))}</span>

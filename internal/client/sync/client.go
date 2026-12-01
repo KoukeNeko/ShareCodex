@@ -136,6 +136,74 @@ func (c *Client) JoinAccount(ctx context.Context, accountID string) error {
 	return err
 }
 
+// UsageReport fetches one member's usage report over a period (24h, 7d,
+// 30d or 90d), binned in the IANA time zone, narrowed to one device or
+// product when given.
+func (c *Client) UsageReport(ctx context.Context, personID, period, zone, deviceID, product string) (syncapi.UsageReport, error) {
+	var r syncapi.UsageReport
+	q := url.Values{syncapi.QueryPeriod: {period}, syncapi.QueryZone: {zone}}
+	if deviceID != "" {
+		q.Set(syncapi.QueryDevice, deviceID)
+	}
+	if product != "" {
+		q.Set(syncapi.QueryProduct, product)
+	}
+	err := c.do(ctx, http.MethodGet, syncapi.PathPeople+url.PathEscape(personID)+"/report?"+q.Encode(), nil, &r)
+	if errors.Is(err, errNotFound) {
+		return syncapi.UsageReport{}, ErrServerTooOld
+	}
+	return r, err
+}
+
+// Members lists the server's members with their devices.
+func (c *Client) Members(ctx context.Context) ([]syncapi.Member, error) {
+	var m []syncapi.Member
+	err := c.do(ctx, http.MethodGet, syncapi.PathMembers, nil, &m)
+	if errors.Is(err, errNotFound) {
+		return nil, ErrServerTooOld
+	}
+	return m, err
+}
+
+// RevokeDevice revokes another of this person's devices, or as the admin
+// any member's.
+func (c *Client) RevokeDevice(ctx context.Context, deviceID string) error {
+	err := c.do(ctx, http.MethodPost, syncapi.PathDevices+url.PathEscape(deviceID)+"/revoke", nil, &struct{}{})
+	if errors.Is(err, errNotFound) {
+		return errors.New("device not found")
+	}
+	return err
+}
+
+// TransferAdmin hands the admin role, which this person holds, to another
+// member.
+func (c *Client) TransferAdmin(ctx context.Context, personID string) error {
+	err := c.do(ctx, http.MethodPost, syncapi.PathPeople+url.PathEscape(personID)+"/admin", nil, &struct{}{})
+	if errors.Is(err, errNotFound) {
+		return errors.New("member not found")
+	}
+	return err
+}
+
+// Invites lists this person's join links from the last week.
+func (c *Client) Invites(ctx context.Context) ([]syncapi.InviteInfo, error) {
+	var out []syncapi.InviteInfo
+	err := c.do(ctx, http.MethodGet, syncapi.PathInvites, nil, &out)
+	if errors.Is(err, errNotFound) {
+		return nil, ErrServerTooOld
+	}
+	return out, err
+}
+
+// DeleteInvite withdraws one of this person's unused join links.
+func (c *Client) DeleteInvite(ctx context.Context, id string) error {
+	err := c.do(ctx, http.MethodDelete, syncapi.PathInvites+url.PathEscape(id), nil, &struct{}{})
+	if errors.Is(err, errNotFound) {
+		return errors.New("join link not found")
+	}
+	return err
+}
+
 var (
 	errForbidden = errors.New("forbidden")
 	errNotFound  = errors.New("server returned 404 Not Found")

@@ -152,24 +152,25 @@ func (s *Store) IngestFile(ctx context.Context, path string, st scan.FileState, 
 			res, err := tx.ExecContext(ctx, `
 				INSERT INTO events (dedupe_key, account_ref_hash, provider, product, originator, session_id, model,
 					occurred_at, input, cached_input, cache_write, output, reasoning_output, third_party, gateway,
-					request_id, parent_request_id, effort, status, aggregated)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+					request_id, parent_request_id, effort, status, aggregated, speed)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (dedupe_key) DO UPDATE SET
 					account_ref_hash = excluded.account_ref_hash, output = max(events.output, excluded.output),
 					reasoning_output = max(events.reasoning_output, excluded.reasoning_output),
 					request_id = CASE WHEN events.request_id = '' THEN excluded.request_id ELSE events.request_id END,
 					parent_request_id = CASE WHEN events.parent_request_id = '' THEN excluded.parent_request_id ELSE events.parent_request_id END,
 					effort = CASE WHEN events.effort = '' THEN excluded.effort ELSE events.effort END,
+					speed = CASE WHEN events.speed = '' THEN excluded.speed ELSE events.speed END,
 					status = CASE WHEN events.status = '' THEN excluded.status ELSE events.status END,
 					aggregated = events.aggregated OR excluded.aggregated
 				WHERE (excluded.account_ref_hash = events.account_ref_hash AND (excluded.output > events.output OR (events.request_id = '' AND excluded.request_id != '') OR
-						(events.effort = '' AND excluded.effort != ''))) OR
+						(events.effort = '' AND excluded.effort != '') OR (events.speed = '' AND excluded.speed != ''))) OR
 					(excluded.account_ref_hash != events.account_ref_hash AND
 					 excluded.session_id = events.session_id AND excluded.originator = events.originator)`,
 				e.DedupeKey, e.AccountRefHash, e.Provider, e.Product, e.Originator, e.SessionID, e.Model,
 				e.OccurredAt.UnixMilli(), e.Tokens.Input, e.Tokens.CachedInput, e.Tokens.CacheWrite,
 				e.Tokens.Output, e.Tokens.ReasoningOutput, e.ThirdParty, e.Gateway,
-				e.RequestID, e.ParentRequestID, e.Effort, e.Status, e.Aggregated)
+				e.RequestID, e.ParentRequestID, e.Effort, e.Status, e.Aggregated, e.Speed)
 			if err != nil {
 				return fmt.Errorf("save event %s: %w", e.DedupeKey, err)
 			}

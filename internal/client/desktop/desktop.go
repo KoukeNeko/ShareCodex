@@ -7,6 +7,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/url"
 	"runtime"
@@ -17,15 +18,21 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	"github.com/KoukeNeko/ShareCodex/internal/client/agent"
 	"github.com/KoukeNeko/ShareCodex/internal/client/settings"
+	"github.com/KoukeNeko/ShareCodex/internal/client/update"
 	"github.com/KoukeNeko/ShareCodex/internal/provider/anthropic/oauthusage"
 	"github.com/KoukeNeko/ShareCodex/internal/syncapi"
 )
 
 // StateEvent carries a fresh agent.State to the frontend.
 const StateEvent = "state"
+
+// OpenAccountEvent asks the popup to show an account, by ID, when its
+// notification is clicked.
+const OpenAccountEvent = "open-account"
 
 const (
 	popupWidth         = 380
@@ -49,6 +56,7 @@ var trayIcon []byte
 
 func init() {
 	application.RegisterEvent[agent.State](StateEvent)
+	application.RegisterEvent[string](OpenAccountEvent)
 }
 
 func Run(ag *agent.Agent, assets fs.FS, executable string) error {
@@ -121,6 +129,7 @@ func Run(ag *agent.Agent, assets fs.FS, executable string) error {
 		offset = 0
 	}
 	tray.AttachWindow(window).WindowOffset(offset)
+	svc.tray = tray
 
 	for _, w := range ag.Widgets() {
 		svc.openWidget(w)
@@ -151,6 +160,7 @@ type Service struct {
 	executable string
 	pending    chan struct{}
 
+	tray        *application.SystemTray
 	menu        *application.Menu
 	refreshItem *application.MenuItem
 	quitItem    *application.MenuItem
@@ -307,6 +317,8 @@ func (s *Service) openWidget(w settings.Widget) {
 
 func (s *Service) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	ctx, s.cancel = context.WithCancel(ctx)
+	update.CleanUp(s.executable)
+	s.startNotifications(ctx)
 	go s.agent.Run(ctx)
 	go s.emitChanges(ctx)
 	return nil
@@ -317,6 +329,48 @@ func (s *Service) ServiceShutdown() error {
 		s.cancel()
 	}
 	return s.agent.Close()
+}
+
+// startNotifications shows the agent's notifications. It is not a Wails
+// service because it fails to start outside a signed bundle, as in a dev
+// build, which must still run without them.
+func (s *Service) startNotifications(ctx context.Context) {
+	n := notifications.New()
+	if err := n.ServiceStartup(ctx, application.ServiceOptions{}); err != nil {
+		s.app.Logger.Warn("notifications unavailable", "err", err)
+		return
+	}
+	n.OnNotificationResponse(func(r notifications.NotificationResult) {
+		if r.Error != nil {
+			s.app.Logger.Warn("notification response", "err", r.Error)
+			return
+		}
+		s.tray.ShowWindow()
+		if id, ok := r.Response.UserInfo["account_id"].(string); ok && id != "" {
+			s.app.Event.Emit(OpenAccountEvent, id)
+		}
+	})
+	var ask sync.Once
+	s.agent.OnNotify = func(msg agent.Notification) {
+		// Off the sync loop: the permission prompt waits up to three minutes
+		// for an answer.
+		go func() {
+			// Ask on the first notification rather than at launch, when the
+			// reason for it is clear.
+			ask.Do(func() {
+				if ok, err := n.RequestNotificationAuthorization(); err != nil || !ok {
+					s.app.Logger.Warn("notifications not allowed", "err", err)
+				}
+			})
+			opts := notifications.NotificationOptions{ID: msg.ID, Title: msg.Title, Body: msg.Body}
+			if msg.AccountID != "" {
+				opts.Data = map[string]any{"account_id": msg.AccountID}
+			}
+			if err := n.SendNotification(opts); err != nil {
+				s.app.Logger.Warn("send notification", "err", err)
+			}
+		}()
+	}
 }
 
 // emitChanges coalesces bursts of agent changes (a scan can touch many
@@ -432,6 +486,35 @@ func (s *Service) OpenReleasePage(ctx context.Context) error {
 	return s.app.Browser.OpenURL(rel.URL)
 }
 
+// CanInstallUpdate reports whether InstallUpdate can update this copy of the
+// app; a package manager's copy is updated with the package manager.
+func (s *Service) CanInstallUpdate() bool {
+	return update.Installable(s.executable)
+}
+
+// InstallUpdate installs the release the agent reported and restarts the
+// app into it.
+func (s *Service) InstallUpdate(ctx context.Context) error {
+	rel := s.agent.State(ctx).Update
+	if rel == nil {
+		return errors.New("no update is available")
+	}
+	if err := update.Install(ctx, rel, s.executable); err != nil {
+		return err
+	}
+	if err := update.Relaunch(s.executable); err != nil {
+		return fmt.Errorf("the update is installed; open ShareCodex again to use it: %w", err)
+	}
+	s.app.Quit()
+	return nil
+}
+
+// SetNotifications saves which notifications to send; low is the remaining
+// percent that notifies a window is low, 0 to turn that off.
+func (s *Service) SetNotifications(low int, reset, syncing bool) error {
+	return s.agent.SetNotifications(low, reset, syncing)
+}
+
 // MemberUsage is one member's usage over a period, for the member view.
 func (s *Service) MemberUsage(ctx context.Context, personID, period string) (syncapi.MemberUsage, error) {
 	return s.agent.MemberUsage(ctx, personID, period)
@@ -441,6 +524,32 @@ func (s *Service) MemberUsage(ctx context.Context, personID, period string) (syn
 // over a period, or over [from, to), RFC 3339 instants, when both are given.
 func (s *Service) AccountCapacity(ctx context.Context, accountID, period, from, to string) (syncapi.CapacityReport, error) {
 	return s.agent.AccountCapacity(ctx, accountID, period, from, to)
+}
+
+// UsageReport is a member's usage report for the usage view; zone is the
+// viewer's IANA time zone, which this process cannot name reliably.
+func (s *Service) UsageReport(ctx context.Context, personID, period, zone, deviceID, product string) (syncapi.UsageReport, error) {
+	return s.agent.UsageReport(ctx, personID, period, zone, deviceID, product)
+}
+
+func (s *Service) Members(ctx context.Context) ([]syncapi.Member, error) {
+	return s.agent.Members(ctx)
+}
+
+func (s *Service) RevokeDevice(ctx context.Context, deviceID string) error {
+	return s.agent.RevokeDevice(ctx, deviceID)
+}
+
+func (s *Service) TransferAdmin(ctx context.Context, personID string) error {
+	return s.agent.TransferAdmin(ctx, personID)
+}
+
+func (s *Service) Invites(ctx context.Context) ([]syncapi.InviteInfo, error) {
+	return s.agent.Invites(ctx)
+}
+
+func (s *Service) DeleteInvite(ctx context.Context, id string) error {
+	return s.agent.DeleteInvite(ctx, id)
 }
 
 func (s *Service) SetFineChart(enabled bool) error {

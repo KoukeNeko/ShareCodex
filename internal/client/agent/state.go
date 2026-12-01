@@ -35,6 +35,9 @@ func (a *Agent) State(ctx context.Context) State {
 		AccountOrder:  slices.Clone(a.settings.AccountOrder),
 		ModelSort:     a.settings.ModelSort,
 		Update:        a.update,
+		NotifyLow:     notifyLow(a.settings.NotifyLow),
+		NotifyReset:   !a.settings.NoResetNotice,
+		NotifySync:    !a.settings.NoSyncNotice,
 	}
 	st.Pinned = []string{}
 	for _, w := range a.settings.Widgets {

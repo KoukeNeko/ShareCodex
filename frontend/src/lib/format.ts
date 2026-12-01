@@ -139,3 +139,13 @@ export function clock(iso: string | null | undefined): string {
   if (!iso) return ''
   return new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit', hour12: false })
 }
+
+/** How long ago a time was: now, 12 minutes, 3 hours or 12 days ago. */
+export function ago(iso: string | null | undefined, now: Date): string {
+  if (!iso) return ''
+  const minutes = Math.floor((now.getTime() - new Date(iso).getTime()) / 60000)
+  if (minutes < 10) return t('online')
+  if (minutes < 60) return t('minutesAgo', { count: minutes })
+  if (minutes < 1440) return t('hoursAgo', { count: Math.floor(minutes / 60) })
+  return t('daysAgo', { count: Math.floor(minutes / 1440) })
+}

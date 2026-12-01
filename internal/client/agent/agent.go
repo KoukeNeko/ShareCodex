@@ -85,6 +85,11 @@ type State struct {
 	Update        *update.Release `json:"update,omitempty"`
 	// Pinned are the IDs of the accounts pinned to the screen.
 	Pinned []string `json:"pinned"`
+	// NotifyLow is the remaining percent that notifies a window is low, 0
+	// when off; NotifyReset and NotifySync turn the other notices on.
+	NotifyLow   int  `json:"notify_low"`
+	NotifyReset bool `json:"notify_reset"`
+	NotifySync  bool `json:"notify_sync"`
 }
 
 // ClaudeLogin is a Claude account signed in to ShareCodex, named as the
@@ -113,6 +118,8 @@ type Agent struct {
 
 	// OnChange is called after state visible to the popup changes.
 	OnChange func()
+	// OnNotify, when set, shows a system notification.
+	OnNotify func(Notification)
 
 	kickSync chan struct{}
 	kickScan chan struct{}
@@ -133,6 +140,7 @@ type Agent struct {
 	overviewErr string
 	overview    *syncapi.Overview
 	update      *update.Release
+	notified    notifyState
 	// usageRetryAt holds when Anthropic allows a sign-in's usage to be read
 	// again, keyed "cli:<account>" or "login:<account>".
 	usageRetryAt map[string]time.Time

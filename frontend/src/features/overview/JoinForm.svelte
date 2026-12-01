@@ -21,8 +21,7 @@
   }
 </script>
 
-<form class="card" onsubmit={join}>
-  <h2>{t('joinServer')}</h2>
+<form onsubmit={join}>
   <div class="field">
     <input type="text" bind:value={link} placeholder={t('pasteLink')} spellcheck="false" autocomplete="off" />
     <button class="primary" type="submit" disabled={busy || link.trim() === ''}>{t('join')}</button>
@@ -31,15 +30,7 @@
 </form>
 
 <style>
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    padding: 14px;
-    display: grid;
-    gap: 8px;
-  }
-  h2 { margin: 0; font-size: 13px; font-weight: 600; }
+  form { display: grid; gap: 6px; }
   .field { display: flex; gap: 6px; }
   .error { margin: 0; }
 </style>

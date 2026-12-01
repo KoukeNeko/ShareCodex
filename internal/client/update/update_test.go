@@ -20,3 +20,13 @@ func TestNewer(t *testing.T) {
 		}
 	}
 }
+
+func TestChecksum(t *testing.T) {
+	sums := []byte("aa11  sharecodex-linux-amd64.tar.gz\nBB22 *ShareCodex-macos-universal.zip\n")
+	if got, err := checksum(sums, "ShareCodex-macos-universal.zip"); err != nil || got != "bb22" {
+		t.Errorf("checksum = %q, %v; want bb22", got, err)
+	}
+	if _, err := checksum(sums, "ShareCodex-windows-arm64.zip"); err == nil {
+		t.Error("a missing asset has a checksum")
+	}
+}

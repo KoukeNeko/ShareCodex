@@ -43,6 +43,14 @@ type Settings struct {
 	// Widgets are the accounts pinned to the screen, each in an always-on-top
 	// window of its own, reopened at launch.
 	Widgets []Widget `json:"widgets,omitempty"`
+	// NotifyLow is the remaining share of a quota window, in percent, at
+	// which a notification says it is running low: 0 is the default,
+	// negative turns it off.
+	NotifyLow int `json:"notify_low,omitempty"`
+	// NoResetNotice and NoSyncNotice turn off the notifications that a
+	// window notified as low has reset and that syncing keeps failing.
+	NoResetNotice bool `json:"no_reset_notice,omitempty"`
+	NoSyncNotice  bool `json:"no_sync_notice,omitempty"`
 }
 
 // Widget is one pinned account and where its window was last moved to.
