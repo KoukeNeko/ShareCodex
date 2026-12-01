@@ -240,11 +240,11 @@ is published, `PUBLIC_URL` itself opens it instead of the console.
 machine. It starts empty; nothing is migrated from a Postgres server.
 
 ```bash
-cd cloudflare && pnpm install
-pnpm exec wrangler d1 create sharecodex     # put the printed database_id in wrangler.toml
-pnpm exec wrangler d1 migrations apply sharecodex --remote
-pnpm exec wrangler secret put ADMIN_PASSWORD
-pnpm run deploy                             # after setting PUBLIC_URL in wrangler.toml
+cd cloudflare && bun install
+bunx wrangler d1 create sharecodex          # put the printed database_id in wrangler.toml
+bunx wrangler d1 migrations apply sharecodex --remote
+bunx wrangler secret put ADMIN_PASSWORD
+bun run deploy                              # after setting PUBLIC_URL in wrangler.toml
 ```
 
 Admin sessions are signed cookies that last 12 hours; changing `ADMIN_PASSWORD` signs every admin
