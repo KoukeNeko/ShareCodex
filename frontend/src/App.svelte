@@ -127,9 +127,8 @@
     }
   }
 
-  // While a row is dragged, the list follows dragOrder; dropping it saves
-  // the order, which also switches the popup to it. The leading account is
-  // the first of the order and is not dragged.
+  // While an account is dragged, the list follows dragOrder; dropping it
+  // saves the order.
   let content: HTMLElement
   let dragging = $state<string | null>(null)
   let dragOrder = $state<string[] | null>(null)
@@ -137,8 +136,6 @@
   const shown = $derived(
     dragOrder ? dragOrder.map((id) => accountOf(id)!).filter(Boolean) : accounts,
   )
-  const hero = $derived(shown[0])
-  const rest = $derived(shown.slice(1))
 
   function startDrag(e: PointerEvent, id: string) {
     e.preventDefault()
@@ -263,8 +260,9 @@
         <span class="skel" style="height:8px"></span>
         <span class="skel" style="height:30px;border-radius:9px"></span>
       </section>
-      <section class="panel skel-rows">
-        {#each [0, 1] as i (i)}<span class="skel" style="height:28px"></span>{/each}
+      <section class="panel skel-hero" aria-busy="true">
+        <span class="skel" style="width:160px;height:26px"></span>
+        <span class="skel" style="height:8px"></span>
       </section>
     {:else if page?.kind === 'settings'}
       <Settings {app} onPeople={() => open({ kind: 'people' })} onInvites={() => open({ kind: 'invites' })} onUpdate={update} />
@@ -298,21 +296,13 @@
       {:else}
         {#if app.revoked}<JoinForm />{/if}
         {#if orderError}<p class="error">{t('saveOrderFailed', { error: orderError })}</p>{/if}
-        {#if hero}
-          <AccountHero account={hero} {now} others={accounts} modelSort={app.model_sort}
-            onOpen={() => open({ kind: 'account', id: hero.id })}
-            onOpenAccount={(id) => open({ kind: 'account', id })} />
-          {#if rest.length > 0}
-            <div class="sec"><span>{t('otherAccounts')}</span><span>{t('fiveHourLeft')}</span></div>
-            <section class="panel list">
-              {#each rest as a (a.id)}
-                <div class="account" class:dragging={dragging === a.id} data-account={a.id} animate:flip={{ duration: 150 }}>
-                  <AccountRow account={a} {now} onOpen={() => open({ kind: 'account', id: a.id })}
-                    onGrip={rest.length > 1 ? (e) => startDrag(e, a.id) : undefined} />
-                </div>
-              {/each}
-            </section>
-          {/if}
+        {#if shown.length > 0}
+          {#each shown as a (a.id)}
+            <div class="account" class:dragging={dragging === a.id} data-account={a.id} animate:flip={{ duration: 150 }}>
+              <AccountHero account={a} {now} modelSort={app.model_sort} onOpen={() => open({ kind: 'account', id: a.id })}
+                onGrip={shown.length > 1 ? (e) => startDrag(e, a.id) : undefined} />
+            </div>
+          {/each}
         {:else}
           {#if (app.local ?? []).length > 0}
             <section class="panel list">
@@ -412,8 +402,8 @@
   footer .error { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   p { margin: 0; }
   .list { overflow: hidden; }
-  .account.dragging { opacity: .85; background: var(--surface); box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
+  .account { display: grid; }
+  .account.dragging { opacity: .85; border-radius: var(--panel-radius); box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
   .skel { display: block; background: var(--track); border-radius: 6px; }
   .skel-hero { padding: 14px 16px 12px; display: grid; gap: 11px; }
-  .skel-rows { padding: 9px 14px; display: grid; gap: 14px; }
 </style>
