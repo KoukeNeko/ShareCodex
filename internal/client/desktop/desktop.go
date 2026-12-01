@@ -98,10 +98,6 @@ func Run(ag *agent.Agent, assets fs.FS, executable string) error {
 		window.Hide()
 		e.Cancel()
 	})
-	// Refresh whenever the popup opens, so numbers are never stale on view.
-	window.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
-		ag.Refresh()
-	})
 	window.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) {
 		_, h := window.Size()
 		ag.SetPopupHeight(h)
@@ -130,6 +126,20 @@ func Run(ag *agent.Agent, assets fs.FS, executable string) error {
 	}
 	tray.AttachWindow(window).WindowOffset(offset)
 	svc.tray = tray
+	window.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+		// The tray places the popup against the taskbar, so one taller than
+		// its screen opens with its header, and every control, off screen.
+		if screen, err := window.GetScreen(); err == nil && screen != nil && screen.WorkArea.Height > 0 {
+			if limit := max(minPopupHeight, screen.WorkArea.Height-2*offset); window.Height() > limit {
+				window.SetSize(popupWidth, limit)
+				if err := tray.PositionWindow(window, offset); err != nil {
+					app.Logger.Warn("position popup", "err", err)
+				}
+			}
+		}
+		// Refresh whenever the popup opens, so numbers are never stale on view.
+		ag.Refresh()
+	})
 
 	for _, w := range ag.Widgets() {
 		svc.openWidget(w)
