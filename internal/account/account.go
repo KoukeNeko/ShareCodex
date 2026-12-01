@@ -110,6 +110,9 @@ type Source string
 const (
 	SourceCLI           Source = ""
 	SourceClaudeDesktop Source = "claude-desktop"
+	// SourceT3Antigravity is the agy T3 Code runs, signed in apart from
+	// agy's own.
+	SourceT3Antigravity Source = "t3-antigravity"
 )
 
 // Observation records which upstream account a device was logged into at a

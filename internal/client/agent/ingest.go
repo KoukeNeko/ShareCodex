@@ -48,7 +48,7 @@ var sources = []source{
 		})
 	}},
 	// agy keeps each conversation in a SQLite database rather than a log.
-	{account.ProviderGoogle, antigravity.Roots, antigravity.List, func(path string) (parsed, error) {
+	{account.ProviderGoogle, googleRoots, antigravity.List, func(path string) (parsed, error) {
 		events, err := antigravity.Parse(path)
 		return parsed{events: events}, err
 	}},
@@ -101,6 +101,11 @@ func claudeRoots() []string {
 	return roots
 }
 
+// googleRoots adds the conversations of the agy T3 Code runs to agy's own.
+func googleRoots() []string {
+	return append(antigravity.Roots(), antigravity.T3Roots()...)
+}
+
 // accounts attributes one provider's usage to pooled accounts.
 type accounts struct {
 	provider account.Provider
@@ -109,8 +114,11 @@ type accounts struct {
 	// desktopSeen is true once Claude Desktop has been observed.
 	desktopSeen bool
 	// desktop maps Claude Desktop's session IDs to the organization it filed
-	// them under; see loadDesktopSessions.
+	// them under; see loadSessions.
 	desktop map[string]string
+	// t3 maps the conversations of the agy T3 Code runs to its sign-ins;
+	// see loadSessions.
+	t3 map[string][]account.Observation
 	// since is the device's first observation from any app. Usage from
 	// before it is not part of the shared ledger.
 	since time.Time
@@ -141,10 +149,17 @@ func (a *Agent) loadAccounts(ctx context.Context, p account.Provider) (accounts,
 	return ac, nil
 }
 
-// loadDesktopSessions reads Claude Desktop's sessions, which resolve needs
-// for Desktop usage. It is separate from loadAccounts so a scan that finds
-// no changed files does not read them.
-func (ac *accounts) loadDesktopSessions() error {
+// loadSessions reads Claude Desktop's sessions, or T3 Code's agy
+// conversations, which resolve needs for their usage. It is separate from
+// loadAccounts so a scan that finds no changed files does not read them.
+func (ac *accounts) loadSessions() error {
+	if ac.provider == account.ProviderGoogle {
+		var err error
+		if ac.t3, err = antigravity.T3Sessions(); err != nil {
+			return fmt.Errorf("read T3 Code's agy logs: %w", err)
+		}
+		return nil
+	}
 	if !ac.desktopSeen {
 		return nil
 	}
@@ -171,6 +186,15 @@ func (ac accounts) pooled() bool {
 // metadata is gone, and Desktop set up for third-party inference, have no
 // known pooled account.
 func (ac accounts) resolve(sessionID, entrypoint string, t time.Time) (string, bool) {
+	// A conversation of T3 Code's agy uses the account its server was
+	// signed into, never agy's own.
+	if obs, ok := ac.t3[sessionID]; ok {
+		if t.Before(ac.since) {
+			return "", false
+		}
+		ref, ok := account.ResolveAt(obs, ac.provider, t)
+		return ref, ok && ref != ""
+	}
 	if ac.provider == account.ProviderAnthropic {
 		switch {
 		case desktop.ThirdParty(entrypoint):
@@ -234,7 +258,7 @@ func (a *Agent) scanSource(ctx context.Context, src source, known map[string]sca
 			break
 		}
 	}
-	if err := ac.loadDesktopSessions(); err != nil {
+	if err := ac.loadSessions(); err != nil {
 		return 0, err
 	}
 
@@ -336,7 +360,7 @@ func (a *Agent) ingestStatusLine(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := ac.loadDesktopSessions(); err != nil {
+	if err := ac.loadSessions(); err != nil {
 		return 0, err
 	}
 	// Snapshots have no session ID in the ledger. Do not move one when more

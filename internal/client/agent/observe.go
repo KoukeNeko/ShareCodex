@@ -20,6 +20,30 @@ func (a *Agent) observeAll(ctx context.Context) {
 	a.observe(ctx, account.ProviderOpenAI)
 	a.observe(ctx, account.ProviderGoogle)
 	a.observeDesktop(ctx)
+	a.observeT3(ctx)
+}
+
+// observeT3 records the accounts T3 Code's agy signed into, at each of its
+// server's starts, so they reach the server with their hints.
+func (a *Agent) observeT3(ctx context.Context) {
+	sessions, err := antigravity.T3Sessions()
+	if err != nil {
+		a.recordError(account.ProviderGoogle, err)
+		return
+	}
+	added := false
+	for _, obs := range sessions {
+		for _, o := range obs {
+			if err := a.store.AddObservation(ctx, o); err != nil {
+				a.recordError(account.ProviderGoogle, err)
+				return
+			}
+			added = added || o.ExternalRefHash != ""
+		}
+	}
+	if added {
+		kick(a.kickSync)
+	}
 }
 
 // observeDesktop records the account Claude Desktop last used, at the time

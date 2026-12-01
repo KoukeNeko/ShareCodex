@@ -316,6 +316,30 @@ func TestResolveSplitsClaudeDesktopFromTheCLI(t *testing.T) {
 	}
 }
 
+// T3 Code's agy signs in apart from agy's own, so its conversations never
+// fall back to the CLI's account.
+func TestResolveKeepsT3ConversationsApartFromTheCLI(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	t3 := account.Observation{Provider: account.ProviderGoogle, Source: account.SourceT3Antigravity, ExternalRefHash: "t3-kay", ObservedAt: t0}
+	ac := accounts{
+		provider: account.ProviderGoogle,
+		cli:      []account.Observation{{Provider: account.ProviderGoogle, ExternalRefHash: "cli-cc", ObservedAt: t0}},
+		t3:       map[string][]account.Observation{"served": {t3}, "unlogged": nil},
+		since:    t0,
+	}
+	later := t0.Add(time.Hour)
+	for _, tc := range []struct{ session, want string }{
+		{"agy", "cli-cc"},
+		{"served", "t3-kay"},
+		{"unlogged", ""},
+	} {
+		ref, ok := ac.resolve(tc.session, "", later)
+		if (tc.want != "") != ok || ref != tc.want {
+			t.Errorf("%s: resolve = %q, %v; want %q", tc.session, ref, ok, tc.want)
+		}
+	}
+}
+
 // Requests from Claude clients to other vendors' models are recorded as
 // third-party, against the account the client used. Claude Desktop set up
 // for third-party inference has no Claude account, so its usage goes with

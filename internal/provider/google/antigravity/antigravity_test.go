@@ -148,3 +148,63 @@ func TestObserve(t *testing.T) {
 		t.Fatalf("signed in = %+v, %v", o, err)
 	}
 }
+
+// T3 Code's agy logs each server's account and conversation; a
+// conversation follows the account of the server that ran it at the time.
+func TestT3Sessions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "p1", "antigravity-acp")
+	write := func(name, body string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	served := func(email, conversation string) string {
+		return "I1201 23:25:35.756595      69 server_oauth.go:226] OAuth: authenticated successfully as " + email + "\n" +
+			"I1201 23:25:37.271795     215 server.go:1287] Starting conversation update stream for " + conversation + "\n"
+	}
+	write("log/acp-server-20261201_100000-1.log", served("Kay@Example.com", "c1"))
+	write("log/acp-server-20261201_120000-2.log", served("dee@example.com", "c1"))
+	write("log/acp-server-20261201_130000-3.log", served("", "c2"))
+	write("log/acp-login-20261201_090000-4.log", served("kay@example.com", "c2"))
+	write("conversations/c3.db", "")
+
+	sessions, err := T3Sessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(hour int) time.Time { return time.Date(2026, 12, 1, hour, 0, 0, 0, time.Local) }
+	kay := account.HashExternalRef(account.ProviderGoogle, "kay@example.com")
+	dee := account.HashExternalRef(account.ProviderGoogle, "dee@example.com")
+	for _, tc := range []struct {
+		conversation string
+		at           time.Time
+		want         string
+	}{
+		{"c1", at(9), ""},
+		{"c1", at(11), kay},
+		{"c1", at(14), dee},
+		{"c2", at(14), ""}, // signed out; the login log is not a server's
+	} {
+		obs, ok := sessions[tc.conversation]
+		if !ok {
+			t.Fatalf("%s missing", tc.conversation)
+		}
+		if ref, _ := account.ResolveAt(obs, account.ProviderGoogle, tc.at); ref != tc.want {
+			t.Errorf("%s at %v = %q; want %q", tc.conversation, tc.at, ref, tc.want)
+		}
+	}
+	if obs, ok := sessions["c3"]; !ok || len(obs) != 0 {
+		t.Errorf("a conversation without logs = %v, %v; want an empty entry", obs, ok)
+	}
+	if o := sessions["c1"][0]; o.Source != account.SourceT3Antigravity || o.Hint == "" {
+		t.Errorf("observation = %+v; want T3's source and a hint", o)
+	}
+}
