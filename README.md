@@ -62,26 +62,34 @@ until a quota reading arrives.
 
 ## What it shows
 
-### Your own usage
-
-The popup opens with your own usage across every account, for today and the last 30 days: total
-tokens, input and how much of it was cached, output, requests, and an estimated API-equivalent cost.
-
 ### Every shared account at a glance
 
-The popup lists each shared account with its 5-hour and weekly windows, how much of each is used,
-and when it resets. The numbers come straight from Claude Code, Codex and Antigravity; an Antigravity
-account has a 5-hour Gemini pool and a 5-hour Claude pool, which GPT-OSS also draws on. Accounts are listed in the server's order, the
-ones your computer is signed into first; **Account order** in Settings puts the most used 5-hour or
-weekly window first instead, and dragging a card by its grip arranges them your own way.
+The **Accounts** tab leads with one account: how much of its 5-hour window is left, when it resets,
+and whether it lasts until then at the current pace. If it won't, the popup says when it runs out,
+how long the wait after that is, and which other account still has room. The other accounts follow
+as rows with their 5-hour window left, and the footer shows your tokens and estimated cost today.
+Open an account for its weekly windows, members, models and usage chart.
+
+The numbers come straight from Claude Code, Codex and Antigravity; an Antigravity account has a
+5-hour Gemini pool and a 5-hour Claude pool, which GPT-OSS also draws on. Accounts are listed in the
+server's order, the ones your computer is signed into first; **Account order** in Settings puts the
+most used 5-hour or weekly window first instead, and dragging a row by its grip arranges them your
+own way.
+
+### Your own usage
+
+**My usage** shows your usage across every account over 24 hours, 7, 30 or 90 days, as an estimated
+API-equivalent cost or as tokens: a chart over the period; input, cached input, cache writes and
+output, with what caching saved; and usage by model and by tool, with the number of sessions. Narrow
+it to one device or one tool. Requests made in Claude Code's fast mode are priced at fast-mode rates
+and counted separately.
 
 ### Who used what
 
-Each member has a bar for their estimated usage and a tick mark at their allotment. Anyone past their
-share is marked **over allotment**. Quota used with no matching record from anyone is shown as
-**unattributed** instead of being pinned on someone. Under each member, their usage is split by the
-computer it came from. Click a member's name for their usage over 24 hours, 7 days or 30 days by account,
-model and device; **Details** beside your own totals opens yours.
+In an account, each member has a bar for their estimated usage and a tick mark at their allotment.
+Anyone past their share is marked **over allotment**. Quota used with no matching record from anyone
+is shown as **unattributed** instead of being pinned on someone. Under each member, their usage is
+split by the computer it came from. Open a member for the same view as **My usage**, for them.
 
 ### Who is signed in where
 
@@ -125,14 +133,29 @@ own request log shows another account in its pool served a request, that request
 ### Joining takes one link
 
 An admin creates a single-use join link in the web console; a member who has joined can create
-more for their other computers. The member pastes it into the app, signs
-in to the shared account in Claude Code, Codex or `agy` as usual, and is added to that account
+more for their other computers under **Settings › Join links**, which shows each link with a QR code
+and whether it has been used, and deletes the ones not needed. The member pastes it into the app,
+signs in to the shared account in Claude Code, Codex or `agy` as usual, and is added to that account
 automatically.
+
+### Members and devices
+
+**Settings › Members and devices** lists every member and their devices with each one's last sync.
+Members revoke their own devices there. The first member added to the server is its admin, can revoke
+anyone's device, and can hand the role to another member; when the admin is deleted, the earliest
+remaining member takes it over.
+
+### Notifications
+
+The app can notify you when an account's window drops to a level you choose, from 10% to 30% left,
+with when it runs out at the current pace; when a window resets; and when syncing has been failing
+for over 10 minutes. Clicking a notification opens that account. Each is set under
+**Settings › Notifications**.
 
 ### Pin an account to the screen
 
-The pin in an account's corner puts that account in a small window of its own that stays on top of
-other windows. Drag it by its title row to move it; it reopens where you left it the next time the
+The pin at the top of an account's page puts that account in a small window of its own that stays on
+top of other windows. Drag it by its title row to move it; it reopens where you left it the next time the
 app starts. Its × closes it and unpins the account. Leaving an account is under **Accounts** in
 Settings.
 
@@ -257,7 +280,7 @@ out.
 - **Agents:** Claude Code with a Claude Pro/Max subscription; Codex CLI, desktop app and IDE extension
   with a ChatGPT subscription; Antigravity's CLI (`agy`) with a Google account
 - **Server:** any Docker host, linux/amd64 or linux/arm64
-- **Interface:** Traditional Chinese
+- **Interface:** English and Traditional Chinese
 
 Usage routed to other vendors' models — Claude Code through a gateway, or Codex with a third-party
 model provider — is ignored, because it doesn't draw on the shared subscription.
@@ -293,7 +316,8 @@ Or download `ShareCodex-macos-universal.zip`, `ShareCodex-windows-amd64.zip` or
 `ShareCodex-windows-arm64.zip` from the
 [latest GitHub Release](https://github.com/KoukeNeko/ShareCodex/releases/latest). The macOS app is
 signed with a Developer ID and notarized by Apple. The app checks GitHub for new releases and tells
-you when one is out; it never installs anything by itself.
+you when one is out. **Update** then downloads it, checks its SHA-256 and restarts into it; an app
+installed with Homebrew or Scoop is left to them.
 
 ### Updating
 

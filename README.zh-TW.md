@@ -59,23 +59,27 @@ ChatGPT 網頁聊天，也不計算對話內容經過加密的 Antigravity IDE�
 
 ## 能看到什麼
 
-### 自己的用量
-
-popup 最上方是你自己在所有帳號的用量，分成今天與最近 30 天：總 tokens、輸入與其中快取的比例、輸出、
-請求數，以及依 API 價格估算的費用。
-
 ### 所有共用帳號一眼看完
 
-popup 列出每個共用帳號的 5 小時與每週額度、已用多少、何時重置。數字直接來自 Claude Code、Codex 與 Antigravity；Antigravity
-帳號有 Gemini 與 Claude 兩個 5 小時額度，GPT-OSS 也計入 Claude 額度。帳號依 server 的順序排列，
-你的電腦登入中的帳號排最前面；也可以在設定的**帳號排序**改成 5 小時或每週用量最多的在前，或拖曳卡片上的把手自訂順序。
+**帳號**分頁最上方是一個帳號：5 小時額度還剩多少、何時重置，以及照目前速度撐不撐得到重置。撐不到時，
+popup 會寫出何時用完、之後要等多久，以及哪個帳號還有餘裕。其他帳號依序列在下方，顯示各自 5 小時額度
+的剩餘；底部是你今天的 tokens 與估計費用。點開帳號可以看它的每週額度、成員、模型與用量圖表。
+
+數字直接來自 Claude Code、Codex 與 Antigravity；Antigravity 帳號有 Gemini 與 Claude 兩個 5 小時額度，
+GPT-OSS 也計入 Claude 額度。帳號依 server 的順序排列，你的電腦登入中的帳號排最前面；也可以在設定的
+**帳號排序**改成 5 小時或每週用量最多的在前，或拖曳列上的把手自訂順序。
+
+### 自己的用量
+
+**我的用量**列出你在所有帳號 24 小時、7 天、30 天或 90 天內的用量，可切換成依 API 價格估算的費用或
+tokens：整段期間的圖表；輸入、快取輸入、快取寫入與輸出，以及快取省下的費用；依模型與依工具的用量與
+工作階段數。可以只看單一裝置或單一工具。Claude Code fast mode 的請求依 fast mode 價格計算，並另外列出。
 
 ### 誰用了多少
 
-每位成員有一條估計用量的進度列，並在分配的位置標上刻度。超過分配的人會標示**超出分配**。
+點開帳號後，每位成員有一條估計用量的進度列，並在分配的位置標上刻度。超過分配的人會標示**超出分配**。
 有額度消耗、卻對不到任何人紀錄的部分列為**未歸屬**，不會硬算到某個人頭上。
-每位成員下方會再依裝置拆分，看出用量來自哪台電腦。點成員的名字，可以看他在 24 小時、7 天或 30 天內
-依帳號、模型與裝置統計的用量；自己的總計旁的**詳細**則開啟你自己的。
+每位成員下方會再依裝置拆分，看出用量來自哪台電腦。點成員可以看他的用量，內容與**我的用量**相同。
 
 ### 誰正在用哪個帳號
 
@@ -112,12 +116,24 @@ Codex 登入的帳號，以獨立的 OCX 列顯示。若 OpenCodex 自己的請�
 
 ### 一條連結就能加入
 
-admin 在網頁管理介面產生一次性加入連結；已加入的成員也能替自己的其他電腦產生連結。成員把連結貼進 app，照常在 Claude Code、Codex 或
+admin 在網頁管理介面產生一次性加入連結；已加入的成員也能在**設定 › 加入連結**替自己的其他電腦產生連結，
+每條連結附 QR code 並標示是否已使用，用不到的可以刪除。成員把連結貼進 app，照常在 Claude Code、Codex 或
 `agy` 登入共用帳號，就會自動加入該帳號。
+
+### 成員與裝置
+
+**設定 › 成員與裝置**列出每位成員與他們的裝置，以及各自最後同步的時間。成員可以在這裡撤銷自己的裝置。
+server 上第一位加入的成員是管理員，可以撤銷任何人的裝置，也能把管理員移轉給其他成員；管理員被刪除時，
+由最早加入的成員接手。
+
+### 通知
+
+app 可以在帳號額度降到你設定的剩餘比例（10% 到 30%）時通知你，並附上照目前速度何時用完；也可以在額度
+重置時、以及同步失敗超過 10 分鐘時通知。點通知會開啟該帳號。各項都在**設定 › 通知**中設定。
 
 ### 把帳號釘選在螢幕上
 
-帳號右上角的大頭針會把這個帳號放進一個獨立的小視窗，固定在其他視窗之上。拖曳標題列可以移動，下次啟動
+帳號頁面上方的大頭針會把這個帳號放進一個獨立的小視窗，固定在其他視窗之上。拖曳標題列可以移動，下次啟動
 app 時會出現在原本的位置。按 × 關閉並取消釘選。離開帳號改到設定的**帳號**中操作。
 
 ### 分享成圖片
@@ -203,6 +219,21 @@ docker compose up -d
 
 管理登入狀態只存在記憶體，重新啟動 server 後需要重新登入。儀表板公開後，直接開啟 `PUBLIC_URL` 會進入儀表板而非管理介面。
 
+### 架在 Cloudflare Workers
+
+`cloudflare/` 是同一個 server 的 Worker 版本，資料存在 D1，架在 Cloudflare 帳號上，不需要自己的主機。
+它從空白開始，不會搬移 Postgres server 的資料。
+
+```bash
+cd cloudflare && bun install
+bunx wrangler d1 create sharecodex          # 把印出的 database_id 填進 wrangler.toml
+bunx wrangler d1 migrations apply sharecodex --remote
+bunx wrangler secret put ADMIN_PASSWORD
+bun run deploy                              # 先在 wrangler.toml 設定 PUBLIC_URL
+```
+
+管理登入是有效 12 小時的簽章 cookie；變更 `ADMIN_PASSWORD` 會讓所有管理員登出。
+
 ## 相容性
 
 - **桌面：** macOS（Apple silicon 與 Intel）與 Windows（x64 與 ARM64）
@@ -210,7 +241,7 @@ docker compose up -d
 - **Agent：** 使用 Claude Pro／Max 訂閱的 Claude Code；使用 ChatGPT 訂閱的 Codex CLI、桌面 app 與 IDE 擴充功能；
   使用 Google 帳號的 Antigravity CLI（`agy`）
 - **Server：** 任何 Docker 主機，linux/amd64 或 linux/arm64
-- **介面語言：** 繁體中文
+- **介面語言：** 英文與繁體中文
 
 轉接到其他廠商模型的用量——透過 gateway 的 Claude Code，或使用第三方 model provider 的 Codex——
 不會計入，因為它不消耗共用的訂閱額度。
@@ -244,7 +275,8 @@ irm https://raw.githubusercontent.com/KoukeNeko/ShareCodex/main/install.ps1 | ie
 
 也可以從[最新 GitHub Release](https://github.com/KoukeNeko/ShareCodex/releases/latest) 下載
 `ShareCodex-macos-universal.zip`、`ShareCodex-windows-amd64.zip` 或 `ShareCodex-windows-arm64.zip`。macOS 版以 Developer ID 簽署並經
-Apple 公證。app 會檢查 GitHub 是否有新版本並提示，但不會自行下載或安裝任何東西。
+Apple 公證。app 會檢查 GitHub 是否有新版本並提示；按**更新**會下載、核對 SHA-256 後重新啟動成新版本。
+透過 Homebrew 或 Scoop 安裝的 app 則交給它們更新。
 
 ### 更新
 
