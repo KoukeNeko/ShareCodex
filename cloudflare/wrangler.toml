@@ -1,0 +1,22 @@
+name = "sharecodex"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# ADMIN_PASSWORD (at least 12 characters) is a secret:
+#   wrangler secret put ADMIN_PASSWORD
+# PUBLIC_URL is the base URL members reach the server at, used in join links.
+[vars]
+PUBLIC_URL = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sharecodex"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# The console's icons are imported from internal/server/admin/static.
+[[rules]]
+type = "Data"
+globs = ["**/*.png"]
+fallthrough = true

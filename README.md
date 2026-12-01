@@ -234,6 +234,22 @@ Then open `PUBLIC_URL/admin/` and sign in with `ADMIN_PASSWORD`:
 Admin sessions are kept in memory, so restarting the server signs the admin out. Once the dashboard
 is published, `PUBLIC_URL` itself opens it instead of the console.
 
+### On Cloudflare Workers
+
+`cloudflare/` is the same server as a Worker backed by D1, for a Cloudflare account instead of a
+machine. It starts empty; nothing is migrated from a Postgres server.
+
+```bash
+cd cloudflare && pnpm install
+pnpm exec wrangler d1 create sharecodex     # put the printed database_id in wrangler.toml
+pnpm exec wrangler d1 migrations apply sharecodex --remote
+pnpm exec wrangler secret put ADMIN_PASSWORD
+pnpm run deploy                             # after setting PUBLIC_URL in wrangler.toml
+```
+
+Admin sessions are signed cookies that last 12 hours; changing `ADMIN_PASSWORD` signs every admin
+out.
+
 ## Compatibility
 
 - **Desktop:** macOS (Apple silicon and Intel) and Windows (x64 and ARM64)

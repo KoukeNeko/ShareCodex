@@ -1,0 +1,18 @@
+{
+  "name": "sharecodex-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.2",
+    "@cloudflare/workers-types": "5.20261129.1",
+    "typescript": "^5.2.2",
+    "vitest": "4.1.12",
+    "wrangler": "4.170.0"
+  }
+}

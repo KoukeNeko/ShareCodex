@@ -1,6 +1,9 @@
 /bin/
 /build/bin/
 frontend/node_modules/
+cloudflare/node_modules/
+cloudflare/.wrangler/
+cloudflare/.dev.vars
 frontend/dist/*
 !frontend/dist/.gitkeep
 frontend/bindings/
