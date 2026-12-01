@@ -20,6 +20,9 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	// Usage reports follow each member's time zone, which the distroless
+	// image may not carry.
+	_ "time/tzdata"
 
 	"github.com/KoukeNeko/ShareCodex/internal/server/admin"
 	"github.com/KoukeNeko/ShareCodex/internal/server/httpapi"

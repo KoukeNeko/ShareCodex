@@ -66,8 +66,11 @@ type Event struct {
 	RequestID       string
 	ParentRequestID string
 	Effort          string
-	Status          string
-	Aggregated      bool
+	// Speed is the speed the request was served at, "standard" or "fast",
+	// when the client logs it.
+	Speed      string
+	Status     string
+	Aggregated bool
 
 	Tokens Tokens
 }

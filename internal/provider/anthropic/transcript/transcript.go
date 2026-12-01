@@ -51,10 +51,11 @@ type line struct {
 		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 		Usage   *struct {
-			InputTokens              int64 `json:"input_tokens"`
-			OutputTokens             int64 `json:"output_tokens"`
-			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+			InputTokens              int64  `json:"input_tokens"`
+			OutputTokens             int64  `json:"output_tokens"`
+			CacheReadInputTokens     int64  `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int64  `json:"cache_creation_input_tokens"`
+			Speed                    string `json:"speed"`
 		} `json:"usage"`
 	} `json:"message"`
 }
@@ -162,6 +163,7 @@ func Parse(r io.Reader) (Result, error) {
 			RequestID:  l.RequestID,
 			Model:      l.Message.Model,
 			Effort:     effort(l.PerTurnEffort),
+			Speed:      u.Speed,
 			OccurredAt: l.Timestamp,
 			// Claude Code can be pointed at other vendors' models through a
 			// gateway; only Anthropic models draw on a Claude subscription.

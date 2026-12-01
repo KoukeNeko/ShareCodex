@@ -23,8 +23,16 @@ const (
 	// PathAccounts prefixes per-account actions: <id>/leave, <id>/join.
 	PathAccounts = "/internal/api/v1/accounts/"
 	PathJoin     = "/join/"
-	// PathPeople prefixes per-member reads: <id>/usage.
+	// PathPeople prefixes per-member reads, <id>/usage and <id>/report, and
+	// <id>/admin, which hands the admin role to that member.
 	PathPeople = "/internal/api/v1/people/"
+	// PathMembers lists the server's members with their devices.
+	PathMembers = "/internal/api/v1/people"
+	// PathDevices prefixes per-device actions: <id>/revoke.
+	PathDevices = "/internal/api/v1/devices/"
+	// PathInvites lists this person's join links; PathInvites<id> deletes
+	// one that was not used.
+	PathInvites = "/internal/api/v1/invites/"
 
 	// QueryToday is the overview's optional start of the viewer's day, in
 	// RFC 3339, so "today" follows the client's time zone.
@@ -36,6 +44,12 @@ const (
 	// RFC 3339 instants; together they replace QueryPeriod.
 	QueryFrom = "from"
 	QueryTo   = "to"
+	// QueryDevice and QueryProduct narrow a usage report to one device ID
+	// or one product; QueryZone is the viewer's IANA time zone, which the
+	// report's hours and days follow.
+	QueryDevice  = "device"
+	QueryProduct = "product"
+	QueryZone    = "tz"
 )
 
 type Event struct {
@@ -56,6 +70,7 @@ type Event struct {
 	RequestID       string `json:"request_id,omitempty"`
 	ParentRequestID string `json:"parent_request_id,omitempty"`
 	Effort          string `json:"effort,omitempty"`
+	Speed           string `json:"speed,omitempty"`
 	Status          string `json:"status,omitempty"`
 	Aggregated      bool   `json:"aggregated,omitempty"`
 	Input           int64  `json:"input"`
@@ -357,6 +372,7 @@ func FromEvent(e usage.Event) Event {
 		RequestID:       e.RequestID,
 		ParentRequestID: e.ParentRequestID,
 		Effort:          e.Effort,
+		Speed:           e.Speed,
 		Status:          e.Status,
 		Aggregated:      e.Aggregated,
 		Input:           e.Tokens.Input,
@@ -382,6 +398,7 @@ func (e Event) ToDomain() usage.Event {
 		RequestID:       e.RequestID,
 		ParentRequestID: e.ParentRequestID,
 		Effort:          e.Effort,
+		Speed:           e.Speed,
 		Status:          e.Status,
 		Aggregated:      e.Aggregated,
 		Tokens: usage.Tokens{
@@ -665,4 +682,107 @@ type WeeklyWindow struct {
 	End         time.Time  `json:"end"`
 	PeakPercent float64    `json:"peak_percent"`
 	HitAt       *time.Time `json:"hit_at,omitempty"`
+}
+
+// UsageReport is one member's usage over a period for the popup's usage
+// view: totals, the cost split by kind and speed, each product and model,
+// and a series over time. Like MemberUsage, the totals count only the
+// quota's own models; third-party models are listed among Models with no
+// cost.
+type UsageReport struct {
+	PersonID string    `json:"person_id"`
+	Name     string    `json:"name"`
+	IsYou    bool      `json:"is_you"`
+	Period   string    `json:"period"`
+	Start    time.Time `json:"start"`
+	End      time.Time `json:"end"`
+	// BinMinutes is the length of each Series bin: an hour over a day, a
+	// day otherwise, aligned to the viewer's time zone.
+	BinMinutes int         `json:"bin_minutes"`
+	Total      UsageTotals `json:"total"`
+	Sessions   int         `json:"sessions"`
+	Cost       CostParts   `json:"cost"`
+	// Speeds splits the cost by the speed requests were served at;
+	// "standard" also holds requests logged without one.
+	Speeds   []SpeedUsage   `json:"speeds"`
+	Products []ProductUsage `json:"products"`
+	// Models are the busiest first.
+	Models []ReportModel `json:"models"`
+	// Series holds only bins with usage, one point per product.
+	Series []UsagePoint `json:"series"`
+	// Devices are the member's devices, which QueryDevice may name.
+	Devices []DeviceOption `json:"devices"`
+}
+
+// CostParts is an API-equivalent cost split by the kind of token, in USD.
+type CostParts struct {
+	Input       float64 `json:"input"`
+	CachedInput float64 `json:"cached_input"`
+	CacheWrite  float64 `json:"cache_write"`
+	Output      float64 `json:"output"`
+	// CacheSavings is what the cached input would have cost as plain input.
+	CacheSavings float64 `json:"cache_savings"`
+}
+
+type SpeedUsage struct {
+	Speed   string  `json:"speed"`
+	Tokens  int64   `json:"tokens"`
+	CostUSD float64 `json:"cost_usd"`
+}
+
+type ProductUsage struct {
+	Product  string      `json:"product"`
+	Sessions int         `json:"sessions"`
+	Totals   UsageTotals `json:"totals"`
+}
+
+type ReportModel struct {
+	Model      string      `json:"model"`
+	Gateway    string      `json:"gateway,omitempty"`
+	Product    string      `json:"product"`
+	ThirdParty bool        `json:"third_party,omitempty"`
+	Totals     UsageTotals `json:"totals"`
+}
+
+type UsagePoint struct {
+	Start   time.Time `json:"start"`
+	Product string    `json:"product"`
+	// Tokens counts input, cached input, cache writes and output together.
+	Tokens  int64   `json:"tokens"`
+	CostUSD float64 `json:"cost_usd"`
+}
+
+type DeviceOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Member is one person on the server with their devices that can sync.
+type Member struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	IsYou bool   `json:"is_you"`
+	// Admin can revoke any member's device and hand the role on.
+	Admin   bool         `json:"admin,omitempty"`
+	Devices []DeviceInfo `json:"devices"`
+}
+
+type DeviceInfo struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Platform   string     `json:"platform"`
+	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+	// Current is the device asking.
+	Current bool `json:"current,omitempty"`
+}
+
+// InviteInfo is one of the viewer's join links. Only a hash of the code is
+// kept, so a link can be read only when it is made.
+type InviteInfo struct {
+	ID        string     `json:"id"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	UsedAt    *time.Time `json:"used_at,omitempty"`
+	// DeviceName is the device that used the link.
+	DeviceName string `json:"device_name,omitempty"`
 }

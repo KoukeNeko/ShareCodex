@@ -38,6 +38,7 @@ var (
 	ErrDuplicate           = errors.New("already exists")
 	ErrInvalidPlanInterval = errors.New("invalid plan interval")
 	ErrPlanIntervalOverlap = errors.New("plan interval overlaps with existing interval")
+	ErrNotAdmin            = errors.New("only the admin can do this")
 )
 
 type Store struct {
@@ -78,12 +79,13 @@ type Device struct {
 	Person identity.Person
 }
 
+// AddPerson adds a member; the first one becomes the admin.
 func (s *Store) AddPerson(ctx context.Context, name string) (identity.Person, error) {
 	p := identity.Person{ID: newID(), DisplayName: name}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO persons (id, display_name) VALUES ($1, $2)`, p.ID, p.DisplayName)
+		`INSERT INTO persons (id, display_name, admin) VALUES ($1, $2, NOT EXISTS (SELECT 1 FROM persons WHERE admin))`, p.ID, p.DisplayName)
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation on display_name
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "persons_display_name_key" {
 		return identity.Person{}, fmt.Errorf("person %q: %w", name, ErrDuplicate)
 	}
 	if err != nil {
@@ -122,7 +124,8 @@ func (s *Store) Person(ctx context.Context, id string) (identity.Person, error) 
 
 // DeletePerson removes a member with their devices, join links and
 // memberships, and everything their devices uploaded: usage, quota readings
-// and sign-ins. Their devices can no longer sync.
+// and sign-ins. Their devices can no longer sync. Deleting the admin passes
+// the role to the earliest member left.
 func (s *Store) DeletePerson(ctx context.Context, id string) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		const devices = `SELECT id FROM devices WHERE person_id = $1`
@@ -145,6 +148,42 @@ func (s *Store) DeletePerson(ctx context.Context, id string) error {
 		if rowsAffected(res) == 0 {
 			return fmt.Errorf("person %q: %w", id, ErrNotFound)
 		}
+		_, err = tx.ExecContext(ctx, `
+			UPDATE persons SET admin = true
+			WHERE id = (SELECT id FROM persons ORDER BY created_at, id LIMIT 1)
+				AND NOT EXISTS (SELECT 1 FROM persons WHERE admin)`)
+		return err
+	})
+}
+
+// Admin is the ID of the member who is admin, empty on a server with no
+// members.
+func (s *Store) Admin(ctx context.Context) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM persons WHERE admin`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
+// TransferAdmin hands the admin role from one member to another. It fails
+// with ErrNotAdmin unless from holds it, and ErrNotFound if to does not exist.
+func (s *Store) TransferAdmin(ctx context.Context, from, to string) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE persons SET admin = false WHERE id = $1 AND admin`, from)
+		if err != nil {
+			return err
+		}
+		if rowsAffected(res) == 0 {
+			return ErrNotAdmin
+		}
+		if res, err = tx.ExecContext(ctx, `UPDATE persons SET admin = true WHERE id = $1`, to); err != nil {
+			return err
+		}
+		if rowsAffected(res) == 0 {
+			return fmt.Errorf("person %q: %w", to, ErrNotFound)
+		}
 		return nil
 	})
 }
@@ -157,7 +196,7 @@ func (s *Store) CreateInvite(ctx context.Context, personID string, ttl time.Dura
 	code := newSecret()
 	expires := time.Now().Add(ttl).UTC()
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO invites (code_hash, person_id, expires_at) VALUES ($1, $2, $3)`, hashSecret(code), personID, expires)
+		`INSERT INTO invites (code_hash, person_id, expires_at, created_at) VALUES ($1, $2, $3, now())`, hashSecret(code), personID, expires)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("create invite: %w", err)
 	}
@@ -326,8 +365,8 @@ func (s *Store) Ingest(ctx context.Context, d Device, req syncapi.SyncRequest) (
 			res, err := tx.ExecContext(ctx, `
 				INSERT INTO usage_events (dedupe_key, account_id, person_id, device_id, product, originator, session_id,
 					model, occurred_at, input, cached_input, cache_write, output, reasoning_output, third_party, gateway,
-					request_id, parent_request_id, effort, status, aggregated)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $17, $18, $19, $20, $21, $22, $23)
+					request_id, parent_request_id, effort, status, aggregated, speed)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $17, $18, $19, $20, $21, $22, $23, $24)
 				ON CONFLICT (dedupe_key) DO UPDATE SET
 					account_id = excluded.account_id,
 					output = GREATEST(usage_events.output, excluded.output),
@@ -335,17 +374,18 @@ func (s *Store) Ingest(ctx context.Context, d Device, req syncapi.SyncRequest) (
 					request_id = CASE WHEN usage_events.request_id = '' THEN excluded.request_id ELSE usage_events.request_id END,
 					parent_request_id = CASE WHEN usage_events.parent_request_id = '' THEN excluded.parent_request_id ELSE usage_events.parent_request_id END,
 					effort = CASE WHEN usage_events.effort = '' THEN excluded.effort ELSE usage_events.effort END,
+					speed = CASE WHEN usage_events.speed = '' THEN excluded.speed ELSE usage_events.speed END,
 					status = CASE WHEN usage_events.status = '' THEN excluded.status ELSE usage_events.status END,
 					aggregated = usage_events.aggregated OR excluded.aggregated
 				WHERE usage_events.person_id = excluded.person_id AND
 					((usage_events.account_id = excluded.account_id AND (excluded.output > usage_events.output OR (usage_events.request_id = '' AND excluded.request_id != '') OR
-						(usage_events.effort = '' AND excluded.effort != ''))) OR
+						(usage_events.effort = '' AND excluded.effort != '') OR (usage_events.speed = '' AND excluded.speed != ''))) OR
 					 (usage_events.session_id = excluded.session_id AND usage_events.originator = excluded.originator AND
 					  usage_events.account_id != excluded.account_id AND $16 != '' AND
 					  usage_events.account_id = (SELECT id FROM accounts WHERE provider = $15 AND ref_hash = $16)))`,
 				e.DedupeKey, id, d.PersonID, d.ID, e.Product, e.Originator, e.SessionID, e.Model, e.OccurredAt,
 				e.Input, e.CachedInput, e.CacheWrite, e.Output, e.ReasoningOutput, e.Provider, e.PreviousAccountRefHash, e.ThirdParty,
-				e.Gateway, e.RequestID, e.ParentRequestID, e.Effort, e.Status, e.Aggregated)
+				e.Gateway, e.RequestID, e.ParentRequestID, e.Effort, e.Status, e.Aggregated, e.Speed)
 			if err != nil {
 				return fmt.Errorf("save event %s: %w", e.DedupeKey, err)
 			}
@@ -785,18 +825,20 @@ func (s *Store) ThirdPartyUsage(ctx context.Context, accountID string, from, to 
 	return out, rows.Err()
 }
 
-// PersonUsage is one person's token totals on one model, across accounts.
+// PersonUsage is one person's token totals on one model at one speed,
+// across accounts.
 type PersonUsage struct {
 	Model    string
+	Speed    string
 	Tokens   usage.Tokens
 	Requests int
 }
 
 func (s *Store) PersonUsage(ctx context.Context, personID string, since time.Time) ([]PersonUsage, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT model, sum(input), sum(cached_input), sum(cache_write), sum(output), sum(reasoning_output), count(*)
+		SELECT model, speed, sum(input), sum(cached_input), sum(cache_write), sum(output), sum(reasoning_output), count(*)
 		FROM usage_events WHERE person_id = $1 AND occurred_at >= $2 AND NOT third_party
-		GROUP BY model`, personID, since)
+		GROUP BY model, speed`, personID, since)
 	if err != nil {
 		return nil, err
 	}
@@ -809,7 +851,7 @@ func scanPersonUsage(rows *sql.Rows) ([]PersonUsage, error) {
 	for rows.Next() {
 		var r PersonUsage
 		t := &r.Tokens
-		if err := rows.Scan(&r.Model, &t.Input, &t.CachedInput, &t.CacheWrite, &t.Output, &t.ReasoningOutput, &r.Requests); err != nil {
+		if err := rows.Scan(&r.Model, &r.Speed, &t.Input, &t.CachedInput, &t.CacheWrite, &t.Output, &t.ReasoningOutput, &r.Requests); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -818,7 +860,7 @@ func scanPersonUsage(rows *sql.Rows) ([]PersonUsage, error) {
 }
 
 // SummaryRow is the totals of one person's requests from one device to one
-// model on one account.
+// model at one speed on one account.
 type SummaryRow struct {
 	PersonID   string
 	PersonName string
@@ -826,6 +868,7 @@ type SummaryRow struct {
 	AccountID  string
 	Model      string
 	Gateway    string
+	Speed      string
 	ThirdParty bool
 	Tokens     usage.Tokens
 	Requests   int
@@ -835,11 +878,11 @@ type SummaryRow struct {
 // person ID limits it to that member's requests.
 func (s *Store) UsageSummary(ctx context.Context, since time.Time, personID string) ([]SummaryRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT e.person_id, p.display_name, e.device_id, e.account_id, e.model, e.gateway, e.third_party,
+		SELECT e.person_id, p.display_name, e.device_id, e.account_id, e.model, e.gateway, e.speed, e.third_party,
 			sum(e.input), sum(e.cached_input), sum(e.cache_write), sum(e.output), sum(e.reasoning_output), count(*)
 		FROM usage_events e JOIN persons p ON p.id = e.person_id
 		WHERE e.occurred_at >= $1 AND ($2 = '' OR e.person_id = $2)
-		GROUP BY e.person_id, p.display_name, e.device_id, e.account_id, e.model, e.gateway, e.third_party`, since, personID)
+		GROUP BY e.person_id, p.display_name, e.device_id, e.account_id, e.model, e.gateway, e.speed, e.third_party`, since, personID)
 	if err != nil {
 		return nil, err
 	}
@@ -848,7 +891,7 @@ func (s *Store) UsageSummary(ctx context.Context, since time.Time, personID stri
 	for rows.Next() {
 		var r SummaryRow
 		t := &r.Tokens
-		if err := rows.Scan(&r.PersonID, &r.PersonName, &r.DeviceID, &r.AccountID, &r.Model, &r.Gateway, &r.ThirdParty,
+		if err := rows.Scan(&r.PersonID, &r.PersonName, &r.DeviceID, &r.AccountID, &r.Model, &r.Gateway, &r.Speed, &r.ThirdParty,
 			&t.Input, &t.CachedInput, &t.CacheWrite, &t.Output, &t.ReasoningOutput, &r.Requests); err != nil {
 			return nil, err
 		}
@@ -1129,4 +1172,157 @@ func (s *Store) AccountDemandEvents(ctx context.Context, accountID string, start
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// ReportRow is the totals of one person's requests to one model at one
+// speed within one bin of a usage report.
+type ReportRow struct {
+	Bin        time.Time
+	Product    string
+	Model      string
+	Gateway    string
+	Speed      string
+	ThirdParty bool
+	Tokens     usage.Tokens
+	Requests   int
+}
+
+// ReportFilter narrows a usage report to one device or product; empty
+// fields match everything.
+type ReportFilter struct {
+	DeviceID string
+	Product  string
+}
+
+// PersonReport sums a person's requests in [from, to) into bins of an hour
+// or a day ("hour" or "day") in the named time zone.
+func (s *Store) PersonReport(ctx context.Context, personID string, from, to time.Time, unit, zone string, f ReportFilter) ([]ReportRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT date_trunc($4, occurred_at AT TIME ZONE $5) AT TIME ZONE $5, product, model, gateway, speed, third_party,
+			sum(input), sum(cached_input), sum(cache_write), sum(output), sum(reasoning_output), count(*)
+		FROM usage_events
+		WHERE person_id = $1 AND occurred_at >= $2 AND occurred_at < $3 AND ($6 = '' OR device_id = $6) AND ($7 = '' OR product = $7)
+		GROUP BY 1, 2, 3, 4, 5, 6`, personID, from, to, unit, zone, f.DeviceID, f.Product)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReportRow
+	for rows.Next() {
+		var r ReportRow
+		t := &r.Tokens
+		if err := rows.Scan(&r.Bin, &r.Product, &r.Model, &r.Gateway, &r.Speed, &r.ThirdParty,
+			&t.Input, &t.CachedInput, &t.CacheWrite, &t.Output, &t.ReasoningOutput, &r.Requests); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// PersonSessions counts a person's sessions in [from, to) by product,
+// leaving out third-party requests as the report's totals do.
+func (s *Store) PersonSessions(ctx context.Context, personID string, from, to time.Time, f ReportFilter) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT product, count(DISTINCT session_id) FROM usage_events
+		WHERE person_id = $1 AND occurred_at >= $2 AND occurred_at < $3 AND session_id != '' AND NOT third_party
+			AND ($4 = '' OR device_id = $4) AND ($5 = '' OR product = $5)
+		GROUP BY product`, personID, from, to, f.DeviceID, f.Product)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var product string
+		var n int
+		if err := rows.Scan(&product, &n); err != nil {
+			return nil, err
+		}
+		out[product] = n
+	}
+	return out, rows.Err()
+}
+
+// PersonDevices are a person's devices that can still sync, oldest first.
+func (s *Store) PersonDevices(ctx context.Context, personID string) ([]DeviceRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT d.id, d.person_id, p.display_name, d.name, d.platform, d.last_seen_at, d.revoked_at
+		FROM devices d JOIN persons p ON p.id = d.person_id
+		WHERE d.revoked_at IS NULL AND ($1 = '' OR d.person_id = $1)
+		ORDER BY d.created_at`, personID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DeviceRow
+	for rows.Next() {
+		var r DeviceRow
+		var platform string
+		if err := rows.Scan(&r.ID, &r.PersonID, &r.PersonName, &r.Name, &platform, &r.LastSeenAt, &r.RevokedAt); err != nil {
+			return nil, err
+		}
+		r.Platform = identity.Platform(platform)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RevokeOwnDevice revokes one of a person's devices; another person's
+// device is ErrNotFound.
+func (s *Store) RevokeOwnDevice(ctx context.Context, personID, deviceID string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE devices SET revoked_at = now() WHERE id = $1 AND person_id = $2 AND revoked_at IS NULL`, deviceID, personID)
+	if err != nil {
+		return err
+	}
+	if rowsAffected(res) == 0 {
+		return fmt.Errorf("active device %q: %w", deviceID, ErrNotFound)
+	}
+	return nil
+}
+
+// InviteRow is one join link, named by the hash of its code.
+type InviteRow struct {
+	ID         string
+	CreatedAt  *time.Time
+	ExpiresAt  time.Time
+	UsedAt     *time.Time
+	DeviceName string
+}
+
+// Invites are a person's join links from the last week, newest first.
+func (s *Store) Invites(ctx context.Context, personID string) ([]InviteRow, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT i.code_hash, i.created_at, i.expires_at, i.used_at, coalesce(d.name, '')
+		FROM invites i LEFT JOIN devices d ON d.id = i.device_id
+		WHERE i.person_id = $1 AND i.expires_at > now() - interval '7 days'
+		ORDER BY i.expires_at DESC`, personID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InviteRow
+	for rows.Next() {
+		var r InviteRow
+		if err := rows.Scan(&r.ID, &r.CreatedAt, &r.ExpiresAt, &r.UsedAt, &r.DeviceName); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// DeleteInvite removes a person's join link that was not used; a used
+// link, or another person's, is ErrNotFound.
+func (s *Store) DeleteInvite(ctx context.Context, personID, id string) error {
+	res, err := s.db.ExecContext(ctx,
+		`DELETE FROM invites WHERE code_hash = $1 AND person_id = $2 AND used_at IS NULL`, id, personID)
+	if err != nil {
+		return err
+	}
+	if rowsAffected(res) == 0 {
+		return fmt.Errorf("unused invite: %w", ErrNotFound)
+	}
+	return nil
 }

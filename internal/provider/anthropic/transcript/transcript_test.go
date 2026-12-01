@@ -121,6 +121,22 @@ func TestParseEffort(t *testing.T) {
 	}
 }
 
+func TestParseSpeed(t *testing.T) {
+	line := func(id, speed string) string {
+		return `{"type":"assistant","sessionId":"s","requestId":"r` + id + `","timestamp":"2026-09-30T10:00:00Z",` +
+			`"message":{"id":"m` + id + `","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":1` + speed + `}}}` + "\n"
+	}
+	res, err := Parse(strings.NewReader(line("1", `,"speed":"fast"`) + line("2", `,"speed":"standard"`) + line("3", "")))
+	if err != nil || len(res.Events) != 3 {
+		t.Fatalf("Parse = %+v, %v", res, err)
+	}
+	for i, want := range []string{"fast", "standard", ""} {
+		if got := res.Events[i].Speed; got != want {
+			t.Errorf("event %d speed = %q, want %q", i, got, want)
+		}
+	}
+}
+
 func errorLine(uuid string, fields, text string) string {
 	return `{"type":"assistant","isApiErrorMessage":true,"uuid":"` + uuid + `","sessionId":"s","requestId":"req","timestamp":"2026-09-30T10:00:00Z",` +
 		`"entrypoint":"cli",` + fields + `"message":{"id":"x","model":"<synthetic>","content":[{"type":"text","text":"` + text + `"}],` +

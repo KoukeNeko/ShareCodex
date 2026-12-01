@@ -50,6 +50,12 @@ func New(store *storage.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST "+syncapi.PathAccounts+"{id}/join", s.authed(s.joinAccount))
 	mux.HandleFunc("GET "+syncapi.PathAccounts+"{id}/capacity", s.authed(s.accountCapacity))
 	mux.HandleFunc("GET "+syncapi.PathPeople+"{id}/usage", s.authed(s.memberUsage))
+	mux.HandleFunc("GET "+syncapi.PathPeople+"{id}/report", s.authed(s.usageReport))
+	mux.HandleFunc("GET "+syncapi.PathMembers, s.authed(s.members))
+	mux.HandleFunc("POST "+syncapi.PathDevices+"{id}/revoke", s.authed(s.revokeDevice))
+	mux.HandleFunc("POST "+syncapi.PathPeople+"{id}/admin", s.authed(s.transferAdmin))
+	mux.HandleFunc("GET "+syncapi.PathInvites+"{$}", s.authed(s.invites))
+	mux.HandleFunc("DELETE "+syncapi.PathInvites+"{id}", s.authed(s.deleteInvite))
 	return mux
 }
 
@@ -235,6 +241,156 @@ func (s *Server) memberUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, u)
+}
+
+// usageReport serves any member's usage report to any member, like
+// memberUsage.
+func (s *Server) usageReport(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	loc := time.UTC
+	if zone := q.Get(syncapi.QueryZone); zone != "" {
+		l, err := time.LoadLocation(zone)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "unknown time zone")
+			return
+		}
+		loc = l
+	}
+	f := storage.ReportFilter{DeviceID: q.Get(syncapi.QueryDevice), Product: q.Get(syncapi.QueryProduct)}
+	if tooLong(f.DeviceID, f.Product) {
+		writeError(w, http.StatusBadRequest, "invalid filter")
+		return
+	}
+	rep, err := query.Report(r.Context(), s.store, deviceFrom(r).PersonID, r.PathValue("id"),
+		query.ReportPeriodByID(q.Get(syncapi.QueryPeriod)), f, loc, time.Now())
+	if errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "member not found")
+		return
+	}
+	if err != nil {
+		s.internalError(w, "build usage report", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+// members lists everyone on the server with their devices, which the
+// overview already names to every member.
+func (s *Server) members(w http.ResponseWriter, r *http.Request) {
+	d := deviceFrom(r)
+	persons, err := s.store.Persons(r.Context())
+	if err != nil {
+		s.internalError(w, "read members", err)
+		return
+	}
+	devices, err := s.store.PersonDevices(r.Context(), "")
+	if err != nil {
+		s.internalError(w, "read devices", err)
+		return
+	}
+	admin, err := s.store.Admin(r.Context())
+	if err != nil {
+		s.internalError(w, "read admin", err)
+		return
+	}
+	byPerson := map[string][]syncapi.DeviceInfo{}
+	for _, dv := range devices {
+		byPerson[dv.PersonID] = append(byPerson[dv.PersonID], syncapi.DeviceInfo{
+			ID: dv.ID, Name: dv.Name, Platform: string(dv.Platform), LastSeenAt: dv.LastSeenAt, Current: dv.ID == d.ID,
+		})
+	}
+	out := make([]syncapi.Member, 0, len(persons))
+	for _, p := range persons {
+		m := syncapi.Member{ID: p.ID, Name: p.DisplayName, IsYou: p.ID == d.PersonID, Admin: p.ID == admin, Devices: byPerson[p.ID]}
+		if m.Devices == nil {
+			m.Devices = []syncapi.DeviceInfo{}
+		}
+		out = append(out, m)
+	}
+	// The viewer first, then everyone else in the order they were added.
+	slices.SortStableFunc(out, func(a, b syncapi.Member) int {
+		switch {
+		case a.IsYou == b.IsYou:
+			return 0
+		case a.IsYou:
+			return -1
+		}
+		return 1
+	})
+	writeJSON(w, http.StatusOK, out)
+}
+
+// revokeDevice lets a member revoke one of their own other devices, such
+// as a lost laptop, and the admin any member's. The device asking leaves
+// the server instead.
+func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request) {
+	d := deviceFrom(r)
+	id := r.PathValue("id")
+	if id == d.ID {
+		writeError(w, http.StatusBadRequest, "a device cannot revoke itself; leave the server instead")
+		return
+	}
+	admin, err := s.store.Admin(r.Context())
+	if err != nil {
+		s.internalError(w, "read admin", err)
+		return
+	}
+	revoke := func() error { return s.store.RevokeOwnDevice(r.Context(), d.PersonID, id) }
+	if admin == d.PersonID {
+		revoke = func() error { return s.store.RevokeDevice(r.Context(), id) }
+	}
+	if err := revoke(); errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "device not found")
+		return
+	} else if err != nil {
+		s.internalError(w, "revoke device", err)
+		return
+	}
+	s.log.Info("member revoked device", "person", d.Person.DisplayName, "device", id)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// transferAdmin lets the admin hand the role to another member.
+func (s *Server) transferAdmin(w http.ResponseWriter, r *http.Request) {
+	d := deviceFrom(r)
+	to := r.PathValue("id")
+	if err := s.store.TransferAdmin(r.Context(), d.PersonID, to); errors.Is(err, storage.ErrNotAdmin) {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	} else if errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "member not found")
+		return
+	} else if err != nil {
+		s.internalError(w, "transfer admin", err)
+		return
+	}
+	s.log.Info("admin role transferred", "from", d.PersonID, "to", to)
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+func (s *Server) invites(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.store.Invites(r.Context(), deviceFrom(r).PersonID)
+	if err != nil {
+		s.internalError(w, "read invites", err)
+		return
+	}
+	out := make([]syncapi.InviteInfo, 0, len(rows))
+	for _, i := range rows {
+		out = append(out, syncapi.InviteInfo{ID: i.ID, CreatedAt: i.CreatedAt, ExpiresAt: i.ExpiresAt, UsedAt: i.UsedAt, DeviceName: i.DeviceName})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// deleteInvite withdraws one of the member's unused join links.
+func (s *Server) deleteInvite(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DeleteInvite(r.Context(), deviceFrom(r).PersonID, r.PathValue("id")); errors.Is(err, storage.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "invite not found")
+		return
+	} else if err != nil {
+		s.internalError(w, "delete invite", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
 }
 
 func (s *Server) accountCapacity(w http.ResponseWriter, r *http.Request) {

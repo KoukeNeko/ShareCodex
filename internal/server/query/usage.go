@@ -139,7 +139,7 @@ func usageSince(ctx context.Context, st *storage.Store, since time.Time, personI
 	models := map[string]*ModelLine{}
 	thirdParty := map[string]*ModelLine{}
 	for _, row := range rows {
-		cost := attribution.Cost(row.Model, row.Tokens)
+		cost := attribution.SpeedCost(row.Model, row.Speed, row.Tokens)
 		key := modelKey(row.Model, row.Gateway)
 		if row.ThirdParty {
 			// The price table weighs the quota's own models; another

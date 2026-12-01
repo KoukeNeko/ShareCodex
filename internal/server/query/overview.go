@@ -141,7 +141,7 @@ func usageTotals(rows []storage.PersonUsage) syncapi.UsageTotals {
 		u.CacheWrite += r.Tokens.CacheWrite
 		u.Output += r.Tokens.Output
 		u.Requests += r.Requests
-		u.CostUSD += attribution.Cost(r.Model, r.Tokens)
+		u.CostUSD += attribution.SpeedCost(r.Model, r.Speed, r.Tokens)
 	}
 	return u
 }

@@ -1250,3 +1250,234 @@ func TestAccountCapacityRange(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageReport(t *testing.T) {
+	ctx := context.Background()
+	store := storagetest.New(t)
+	srv := httptest.NewServer(httpapi.New(store, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer srv.Close()
+	alicePerson, err := store.AddPerson(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	laptop := pairDevice(t, store, srv.URL, alicePerson, "alice-laptop", identity.PlatformDarwin)
+	desktop := pairDevice(t, store, srv.URL, alicePerson, "alice-desktop", identity.PlatformDarwin)
+	bob := pair(t, store, srv.URL, "bob")
+
+	now := time.Now().UTC().Truncate(time.Second)
+	obs := []syncapi.Observation{{Provider: "anthropic", AccountRefHash: "max", Hint: "max", ObservedAt: now.Add(-40 * 24 * time.Hour)}}
+	event := func(key, session, model string, at time.Time, input, cached, output int64) syncapi.Event {
+		return syncapi.Event{DedupeKey: key, AccountRefHash: "max", Provider: "anthropic", Product: "claude-code", SessionID: session,
+			Model: model, OccurredAt: at, Input: input, CachedInput: cached, Output: output}
+	}
+	fast := event("c:fast", "s2", "claude-opus-5-5", now.Add(-2*time.Hour), 1_000_000, 0, 0)
+	fast.Speed = "fast"
+	third := event("c:tp", "s1", "deepseek-v4", now.Add(-time.Hour), 500, 0, 5)
+	third.ThirdParty, third.Gateway = true, "opencodex"
+	for c, events := range map[client][]syncapi.Event{
+		laptop: {
+			event("c:1", "s1", "claude-opus-5-5", now.Add(-time.Hour), 1_000_000, 2_000_000, 0),
+			fast, third,
+			event("c:old", "s0", "claude-opus-5-5", now.Add(-20*24*time.Hour), 1_000_000, 0, 0), // outside 7 days
+		},
+		desktop: {event("c:d", "s3", "claude-sonnet-5", now.Add(-3*time.Hour), 1_000_000, 0, 0)},
+	} {
+		if st := c.do("POST", syncapi.PathSync, syncapi.SyncRequest{Version: syncapi.Version, Observations: obs, Events: events}, nil); st != http.StatusOK {
+			t.Fatalf("sync = %d", st)
+		}
+	}
+
+	report := func(c client, q url.Values) (int, syncapi.UsageReport) {
+		var r syncapi.UsageReport
+		st := c.do("GET", syncapi.PathPeople+alicePerson.ID+"/report?"+q.Encode(), nil, &r)
+		return st, r
+	}
+	st, r := report(laptop, url.Values{syncapi.QueryPeriod: {"7d"}, syncapi.QueryZone: {"Asia/Taipei"}})
+	if st != http.StatusOK || !r.IsYou || r.Period != "7d" || r.BinMinutes != 24*60 {
+		t.Fatalf("report = %d, %+v", st, r)
+	}
+	// Opus at $5/M input, $0.5/M cached; the fast request at six times;
+	// Sonnet at $3/M. The third-party request has no cost.
+	wantCost := 5 + 1.0 + 6*5 + 3
+	if math.Abs(r.Total.CostUSD-wantCost) > 1e-9 || r.Total.Requests != 3 {
+		t.Errorf("total = %+v, want $%v over 3 requests", r.Total, wantCost)
+	}
+	if math.Abs(r.Cost.CacheSavings-2*4.5) > 1e-9 || math.Abs(r.Cost.CachedInput-1) > 1e-9 {
+		t.Errorf("cost parts = %+v", r.Cost)
+	}
+	if r.Sessions != 3 || len(r.Products) != 1 || r.Products[0].Sessions != 3 {
+		t.Errorf("sessions = %d, products %+v; want 3", r.Sessions, r.Products)
+	}
+	speeds := map[string]float64{}
+	for _, s := range r.Speeds {
+		speeds[s.Speed] = s.CostUSD
+	}
+	if math.Abs(speeds["fast"]-30) > 1e-9 || math.Abs(speeds["standard"]-9) > 1e-9 {
+		t.Errorf("speeds = %+v", r.Speeds)
+	}
+	if !slices.ContainsFunc(r.Models, func(m syncapi.ReportModel) bool {
+		return m.ThirdParty && m.Totals.CostUSD == 0 && m.Totals.Input == 500
+	}) {
+		t.Errorf("models = %+v; want the third-party one with no cost", r.Models)
+	}
+	var seriesTokens int64
+	for _, p := range r.Series {
+		seriesTokens += p.Tokens
+		if loc, _ := time.LoadLocation("Asia/Taipei"); p.Start.In(loc).Hour() != 0 {
+			t.Errorf("bin %v does not start at local midnight", p.Start)
+		}
+	}
+	if seriesTokens != 5_000_000 {
+		t.Errorf("series tokens = %d, want 5M", seriesTokens)
+	}
+	if len(r.Devices) != 2 {
+		t.Errorf("devices = %+v", r.Devices)
+	}
+
+	var desktopID string
+	for _, d := range r.Devices {
+		if d.Name == "alice-desktop" {
+			desktopID = d.ID
+		}
+	}
+	if _, r := report(bob, url.Values{syncapi.QueryPeriod: {"24h"}, syncapi.QueryDevice: {desktopID}}); r.Total.Requests != 1 || r.BinMinutes != 60 || r.IsYou {
+		t.Errorf("one device over a day = %+v", r)
+	}
+	if st, _ := report(laptop, url.Values{syncapi.QueryZone: {"Mars/Olympus"}}); st != http.StatusBadRequest {
+		t.Errorf("unknown zone = %d, want 400", st)
+	}
+}
+
+func TestMembersDevicesAndInvites(t *testing.T) {
+	ctx := context.Background()
+	store := storagetest.New(t)
+	srv := httptest.NewServer(httpapi.New(store, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer srv.Close()
+	alicePerson, err := store.AddPerson(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	laptop := pairDevice(t, store, srv.URL, alicePerson, "alice-laptop", identity.PlatformDarwin)
+	desktop := pairDevice(t, store, srv.URL, alicePerson, "alice-desktop", identity.PlatformWindows)
+	bob := pair(t, store, srv.URL, "bob")
+
+	var members []syncapi.Member
+	if st := bob.do("GET", syncapi.PathMembers, nil, &members); st != http.StatusOK {
+		t.Fatalf("members = %d", st)
+	}
+	if len(members) != 2 || members[0].Name != "bob" || !members[0].IsYou || !members[0].Devices[0].Current || len(members[1].Devices) != 2 {
+		t.Fatalf("members seen by bob = %+v", members)
+	}
+	desktopID := members[1].Devices[1].ID
+
+	if st := bob.do("POST", syncapi.PathDevices+desktopID+"/revoke", nil, nil); st != http.StatusNotFound {
+		t.Errorf("bob revoking alice's device = %d, want 404", st)
+	}
+	laptopID := members[1].Devices[0].ID
+	if st := laptop.do("POST", syncapi.PathDevices+laptopID+"/revoke", nil, nil); st != http.StatusBadRequest {
+		t.Errorf("a device revoking itself = %d, want 400", st)
+	}
+	if st := laptop.do("POST", syncapi.PathDevices+desktopID+"/revoke", nil, nil); st != http.StatusOK {
+		t.Fatalf("alice revoking her desktop = %d", st)
+	}
+	if st := desktop.do("GET", syncapi.PathOverview, nil, nil); st != http.StatusUnauthorized {
+		t.Errorf("revoked desktop = %d, want 401", st)
+	}
+
+	var inv syncapi.InviteResponse
+	if st := laptop.do("POST", syncapi.PathInvite, nil, &inv); st != http.StatusOK {
+		t.Fatalf("invite = %d", st)
+	}
+	var invites []syncapi.InviteInfo
+	laptop.do("GET", syncapi.PathInvites, nil, &invites)
+	// The two links the test paired with, used, and the new one.
+	var pending []syncapi.InviteInfo
+	for _, i := range invites {
+		if i.UsedAt == nil {
+			pending = append(pending, i)
+		}
+	}
+	if len(invites) != 3 || len(pending) != 1 || pending[0].CreatedAt == nil {
+		t.Fatalf("invites = %+v", invites)
+	}
+	if st := bob.do("DELETE", syncapi.PathInvites+pending[0].ID, nil, nil); st != http.StatusNotFound {
+		t.Errorf("bob deleting alice's link = %d, want 404", st)
+	}
+	if st := laptop.do("DELETE", syncapi.PathInvites+pending[0].ID, nil, nil); st != http.StatusOK {
+		t.Fatalf("delete invite = %d", st)
+	}
+	if _, _, err := store.Pair(ctx, inv.Code, "x", "darwin"); err == nil {
+		t.Error("a deleted link still pairs")
+	}
+}
+
+func TestAdminRole(t *testing.T) {
+	ctx := context.Background()
+	store := storagetest.New(t)
+	srv := httptest.NewServer(httpapi.New(store, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer srv.Close()
+	alice := pair(t, store, srv.URL, "alice")
+	bobPerson, err := store.AddPerson(ctx, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob := pairDevice(t, store, srv.URL, bobPerson, "bob-laptop", identity.PlatformDarwin)
+	bobDesktop := pairDevice(t, store, srv.URL, bobPerson, "bob-desktop", identity.PlatformWindows)
+
+	admin := func(c client) map[string]bool {
+		t.Helper()
+		var members []syncapi.Member
+		if st := c.do("GET", syncapi.PathMembers, nil, &members); st != http.StatusOK {
+			t.Fatalf("members = %d", st)
+		}
+		out := map[string]bool{}
+		for _, m := range members {
+			out[m.Name] = m.Admin
+		}
+		return out
+	}
+	if got := admin(bob); !got["alice"] || got["bob"] {
+		t.Fatalf("admin before transfer = %v, want the first member", got)
+	}
+
+	if st := bob.do("POST", syncapi.PathPeople+bobPerson.ID+"/admin", nil, nil); st != http.StatusForbidden {
+		t.Errorf("bob taking the role = %d, want 403", st)
+	}
+	var members []syncapi.Member
+	alice.do("GET", syncapi.PathMembers, nil, &members)
+	var desktopID string
+	for _, m := range members {
+		for _, d := range m.Devices {
+			if d.Name == "bob-desktop" {
+				desktopID = d.ID
+			}
+		}
+	}
+	if st := alice.do("POST", syncapi.PathDevices+desktopID+"/revoke", nil, nil); st != http.StatusOK {
+		t.Fatalf("admin revoking bob's device = %d", st)
+	}
+	if st := bobDesktop.do("GET", syncapi.PathOverview, nil, nil); st != http.StatusUnauthorized {
+		t.Errorf("revoked desktop = %d, want 401", st)
+	}
+
+	if st := alice.do("POST", syncapi.PathPeople+"nobody/admin", nil, nil); st != http.StatusNotFound {
+		t.Errorf("transfer to a missing member = %d, want 404", st)
+	}
+	if got := admin(alice); !got["alice"] {
+		t.Fatalf("a failed transfer moved the role: %v", got)
+	}
+	if st := alice.do("POST", syncapi.PathPeople+bobPerson.ID+"/admin", nil, nil); st != http.StatusOK {
+		t.Fatalf("transfer = %d", st)
+	}
+	if got := admin(alice); got["alice"] || !got["bob"] {
+		t.Fatalf("admin after transfer = %v, want bob", got)
+	}
+
+	// Deleting the admin passes the role to the earliest member left.
+	if err := store.DeletePerson(ctx, bobPerson.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := admin(alice); !got["alice"] {
+		t.Fatalf("admin after deleting bob = %v, want alice", got)
+	}
+}

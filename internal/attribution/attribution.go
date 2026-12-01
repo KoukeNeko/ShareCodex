@@ -41,15 +41,62 @@ func mustLoadPrices() []price {
 
 // Cost is the API-equivalent cost of tokens on a model, in USD.
 func Cost(model string, t usage.Tokens) float64 {
+	return CostParts(model, t).Total()
+}
+
+// Parts is a cost split by the kind of token it paid for, in USD.
+type Parts struct {
+	Input, CachedInput, CacheWrite, Output float64
+	// CacheSavings is what the cached input would have cost as plain input.
+	CacheSavings float64
+}
+
+func (p Parts) Total() float64 { return p.Input + p.CachedInput + p.CacheWrite + p.Output }
+
+// Scaled multiplies every part by f.
+func (p Parts) Scaled(f float64) Parts {
+	return Parts{p.Input * f, p.CachedInput * f, p.CacheWrite * f, p.Output * f, p.CacheSavings * f}
+}
+
+func (p Parts) Add(o Parts) Parts {
+	return Parts{p.Input + o.Input, p.CachedInput + o.CachedInput, p.CacheWrite + o.CacheWrite, p.Output + o.Output, p.CacheSavings + o.CacheSavings}
+}
+
+// CostParts is Cost split by the kind of token.
+func CostParts(model string, t usage.Tokens) Parts {
 	for _, p := range prices {
 		if strings.Contains(model, p.Match) {
-			return (float64(t.Input)*p.Input +
-				float64(t.CachedInput)*p.CachedInput +
-				float64(t.CacheWrite)*p.CacheWrite +
-				float64(t.Output)*p.Output) / 1e6
+			return Parts{
+				Input:        float64(t.Input) * p.Input / 1e6,
+				CachedInput:  float64(t.CachedInput) * p.CachedInput / 1e6,
+				CacheWrite:   float64(t.CacheWrite) * p.CacheWrite / 1e6,
+				Output:       float64(t.Output) * p.Output / 1e6,
+				CacheSavings: float64(t.CachedInput) * (p.Input - p.CachedInput) / 1e6,
+			}
 		}
 	}
-	return 0
+	return Parts{}
+}
+
+// FastMultiplier is how many times the standard price Anthropic charges
+// for a request served in fast mode.
+const FastMultiplier = 6
+
+// SpeedFast is how Claude Code logs a request served in fast mode.
+const SpeedFast = "fast"
+
+// SpeedCostParts is CostParts for requests served at speed.
+func SpeedCostParts(model, speed string, t usage.Tokens) Parts {
+	p := CostParts(model, t)
+	if speed == SpeedFast {
+		p = p.Scaled(FastMultiplier)
+	}
+	return p
+}
+
+// SpeedCost is Cost for requests served at speed.
+func SpeedCost(model, speed string, t usage.Tokens) float64 {
+	return SpeedCostParts(model, speed, t).Total()
 }
 
 type Share struct {

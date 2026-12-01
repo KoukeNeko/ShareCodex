@@ -211,3 +211,14 @@ func TestSortedBucketsPutsGeminiBeforeClaude(t *testing.T) {
 		t.Errorf("order = %s, %s, want Gemini then Claude", got[0].Key, got[1].Key)
 	}
 }
+
+// Today's cost in the popup's footer must price fast mode like the usage
+// report does, or the two disagree on the same requests.
+func TestUsageTotalsPricesFastMode(t *testing.T) {
+	tokens := usage.Tokens{Input: 1000, Output: 1000}
+	standard := usageTotals([]storage.PersonUsage{{Model: "claude-opus-5-5", Speed: "standard", Tokens: tokens}})
+	fast := usageTotals([]storage.PersonUsage{{Model: "claude-opus-5-5", Speed: attribution.SpeedFast, Tokens: tokens}})
+	if standard.CostUSD == 0 || math.Abs(fast.CostUSD-standard.CostUSD*attribution.FastMultiplier) > 1e-9 {
+		t.Fatalf("fast cost = %v, standard = %v; want %dx", fast.CostUSD, standard.CostUSD, attribution.FastMultiplier)
+	}
+}
