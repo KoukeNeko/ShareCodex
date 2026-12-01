@@ -154,7 +154,9 @@ export async function ingest(db: D1Database, d: Device, req: IngestRequest): Pro
       FROM json_each(?1))`
     // The Go server's upsert, split so its condition can read the account a
     // correction names: first a re-sent event updates its row, then a new
-    // one is inserted.
+    // one is inserted. The unary + on person_id keeps SQLite from walking
+    // all of a member's events and scanning the batch for each; it looks
+    // each sent dedupe_key up instead.
     add(
       db
         .prepare(
@@ -170,7 +172,7 @@ export async function ingest(db: D1Database, d: Device, req: IngestRequest): Pro
              status = CASE WHEN usage_events.status = '' THEN sent.status ELSE usage_events.status END,
              aggregated = usage_events.aggregated OR sent.aggregated
            FROM sent JOIN accounts a ON a.provider = sent.provider AND a.ref_hash = sent.ref
-           WHERE usage_events.dedupe_key = sent.dedupe_key AND usage_events.person_id = ?2 AND
+           WHERE usage_events.dedupe_key = sent.dedupe_key AND +usage_events.person_id = ?2 AND
              ((usage_events.account_id = a.id AND (sent.output > usage_events.output OR
                  (usage_events.request_id = '' AND sent.request_id != '') OR
                  (usage_events.effort = '' AND sent.effort != '') OR (usage_events.speed = '' AND sent.speed != ''))) OR
@@ -226,7 +228,7 @@ export async function ingest(db: D1Database, d: Device, req: IngestRequest): Pro
              gateway = CASE WHEN usage_events.gateway = '' THEN sent.gateway ELSE usage_events.gateway END
            FROM sent
            WHERE (sent.third_party OR sent.gateway != '') AND usage_events.dedupe_key = sent.dedupe_key
-             AND usage_events.person_id = ?2
+             AND +usage_events.person_id = ?2
              AND (usage_events.third_party != (usage_events.third_party OR sent.third_party) OR
                (usage_events.gateway = '' AND sent.gateway != ''))`,
         )
@@ -266,11 +268,11 @@ export async function ingest(db: D1Database, d: Device, req: IngestRequest): Pro
       db
         .prepare(
           `${cte}
-           DELETE FROM quota_snapshots WHERE device_id = ?2 AND EXISTS (
-             SELECT 1 FROM sent JOIN accounts a ON a.provider = sent.provider AND a.ref_hash = sent.previous
-             WHERE sent.previous != '' AND sent.previous != sent.ref AND quota_snapshots.account_id = a.id
-               AND quota_snapshots.source = sent.source AND quota_snapshots.observed_at = sent.observed_at
-               AND quota_snapshots.buckets = sent.buckets)`,
+           DELETE FROM quota_snapshots WHERE rowid IN (
+             SELECT q.rowid FROM sent JOIN accounts a ON a.provider = sent.provider AND a.ref_hash = sent.previous
+             JOIN quota_snapshots q ON q.account_id = a.id AND q.device_id = ?2 AND q.source = sent.source
+               AND q.observed_at = sent.observed_at AND q.buckets = sent.buckets
+             WHERE sent.previous != '' AND sent.previous != sent.ref)`,
         )
         .bind(sent, d.id),
       counted,
