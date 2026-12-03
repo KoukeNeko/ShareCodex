@@ -8,14 +8,18 @@
   import { sortModels } from '../../lib/sort'
 
   // One account on the home tab: what is left of its main window, how the
-  // models used it, and whether it lasts to the reset. onGrip, when given,
-  // adds a handle to drag it into another order. A widget shows the same
-  // with a larger figure and a close button.
-  let { account, now, modelSort = '', onOpen, onGrip, onClose }: {
+  // models used it, and whether it lasts to the reset. When it does not,
+  // another account of the same provider with more left is suggested.
+  // onGrip, when given, adds a handle to drag it into another order. A
+  // widget shows the same with a larger figure and a close button, and no
+  // suggestion.
+  let { account, now, others = [], modelSort = '', onOpen, onOpenAccount, onGrip, onClose }: {
     account: AccountOverview
     now: Date
+    others?: AccountOverview[]
     modelSort?: string
     onOpen?: () => void
+    onOpenAccount?: (id: string) => void
     onGrip?: (e: PointerEvent) => void
     onClose?: () => void
   } = $props()
@@ -24,9 +28,25 @@
   const main = $derived(mainBucket(account))
   const left = $derived(remaining(main, now))
   const v = $derived(verdict(main, now, true))
-  // A card has room for one line, so it says how long until it runs out;
-  // it says nothing when the window lasts, which its plain figure shows.
+  // A card has room for one line: whether the window lasts to its reset.
   const brief = $derived(widget ? null : verdict(main, now, false))
+  // The same provider's account with the most left, if it has more.
+  const alternative = $derived.by(() => {
+    if (widget || !brief || brief.tone === 'ok' || left === null) return null
+    let best: { a: AccountOverview; left: number } | null = null
+    for (const a of others) {
+      if (a.id === account.id || a.provider !== account.provider) continue
+      const l = remaining(mainBucket(a), now)
+      if (l !== null && l > left && (!best || l > best.left)) best = { a, left: l }
+    }
+    return best
+  })
+  // Who used the main window, each against their allotted share; the people
+  // signed in now are marked. Without a current reading it falls back to
+  // listing the people signed in.
+  const members = $derived(main && left !== null ? main.members ?? [] : [])
+  const active = $derived(new Set((account.active_users ?? []).map((u) => u.person_id)))
+  const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '?'
   const week = $derived(weeklyBucket(account))
   const weekLeft = $derived(week && week !== main ? remaining(week, now) : null)
   const elapsed = $derived(main && left !== null ? pace(main.used_percent, main.resets_at, main.window_minutes, now)?.elapsed ?? null : null)
@@ -89,6 +109,14 @@
       </span>
       {#if main}<span class="pct num {v?.tone === 'ok' ? '' : v?.tone ?? ''}">{left === null ? '—' : percent(left)}</span>{/if}
     </div>
+    {#if members.length === 0 && (account.active_users ?? []).length > 0}
+      <div class="users">
+        <span class="muted">{t('inUse')}</span>
+        {#each account.active_users ?? [] as u (u.person_id)}
+          <span class={u.is_you ? 'you' : 'user'} title={(u.devices ?? []).join(', ')}>{u.is_you ? t('you') : u.name}</span>
+        {/each}
+      </div>
+    {/if}
   {/if}
   {#if main}
     {#if left !== null}
@@ -99,10 +127,33 @@
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6.3" /><path d="M8 4.6v3.8l2.3 1.4" /></svg>
         {v.text}
       </div>
-    {:else if brief && brief.tone !== 'ok' && !widget}
+    {:else if brief && !widget}
       <div class="line num {brief.tone}">
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6.3" /><path d="M8 4.6v3.8l2.3 1.4" /></svg>
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          {#if brief.tone === 'ok'}<path d="M3.2 8.4l3 3 6.6-6.8" />{:else}<circle cx="8" cy="8" r="6.3" /><path d="M8 4.6v3.8l2.3 1.4" />{/if}
+        </svg>
         <span>{brief.text}</span>
+      </div>
+      {#if alternative}
+        {@const [a, b] = tSplit('alternativeLeft', 'account', { percent: percent(alternative.left) })}
+        <div class="hint num">
+          <Logo kind={alternative.a.provider} size={16} />
+          <span>{a}<b>{providerName(alternative.a.provider)} · {alternative.a.label}</b>{b}</span>
+          <button class="link" onclick={(e) => { e.stopPropagation(); onOpenAccount?.(alternative.a.id) }}>{t('view')}</button>
+        </div>
+      {/if}
+    {/if}
+    {#if members.length > 0}
+      <div class="members num">
+        {#each members as m (m.person_id)}
+          {@const over = m.used_percent > m.allotted_percent + 0.5}
+          <div class="mem" title={(m.devices ?? []).map((d) => `${d.name} ${percent(d.used_percent)}`).join('\n')}>
+            <span class="av" class:you={m.is_you}>{initial(m.name)}{#if active.has(m.person_id)}<i class="on" title={t('inUse')}></i>{/if}</span>
+            <span class="who2"><b>{m.name}</b>{#if m.is_you}<span class="you">{t('you')}</span>{/if}</span>
+            <span class="bar"><i class:over style:width="{Math.min(100, m.used_percent)}%"></i><span class="tick" style:left="{Math.min(100, m.allotted_percent)}%"></span></span>
+            <span class="share" class:over>{percent(m.used_percent)}<span class="muted">{' / '}{Math.round(m.allotted_percent)}</span></span>
+          </div>
+        {/each}
       </div>
     {/if}
     {#if weekLeft !== null}
@@ -145,6 +196,26 @@
   .line.warn, .pct.warn { color: var(--warn); }
   .line.danger, .pct.danger { color: var(--danger); }
   .line.warn, .line.danger { font-weight: 500; }
+  .users { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 11.5px; }
+  .user { background: var(--track); border-radius: 4px; padding: 0 5px; }
+  .you { color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 0 4px; font-size: 10.5px; }
+  .members { display: grid; gap: 5px; font-size: 12px; }
+  .mem { display: grid; grid-template-columns: 20px minmax(0, 8em) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+  .who2 { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .mem b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .av { position: relative; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 9.5px; font-weight: 600; color: #fff; background: var(--model-2); }
+  .av.you { background: var(--accent); }
+  .av .on { position: absolute; right: -1px; bottom: -1px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); border: 1.5px solid var(--surface); }
+  .bar { position: relative; height: 5px; border-radius: 3px; background: var(--track); }
+  .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--model-1); }
+  .bar i.over { background: var(--warn); }
+  .tick { position: absolute; top: -2px; bottom: -2px; width: 1.5px; margin-left: -.75px; background: var(--text); opacity: .5; }
+  .share { text-align: right; min-width: 3.6em; }
+  .share.over { color: var(--warn); }
+  .hint { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); margin-top: -3px; }
+  .hint > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hint :global(b) { color: var(--text); font-weight: 500; }
+  .hint .link { font-size: 11.5px; font-weight: 500; }
   .close { padding: 2px; --wails-draggable: no-drag; }
   .fig { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
   .big { font: 600 52px/.85 ui-rounded, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: -.03em; }

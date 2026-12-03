@@ -299,7 +299,8 @@
         {#if shown.length > 0}
           {#each shown as a (a.id)}
             <div class="account" class:dragging={dragging === a.id} data-account={a.id} animate:flip={{ duration: 150 }}>
-              <AccountHero account={a} {now} modelSort={app.model_sort} onOpen={() => open({ kind: 'account', id: a.id })}
+              <AccountHero account={a} {now} others={shown} modelSort={app.model_sort} onOpen={() => open({ kind: 'account', id: a.id })}
+                onOpenAccount={(id) => open({ kind: 'account', id })}
                 onGrip={shown.length > 1 ? (e) => startDrag(e, a.id) : undefined} />
             </div>
           {/each}
