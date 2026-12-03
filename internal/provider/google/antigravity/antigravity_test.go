@@ -1,7 +1,9 @@
 package antigravity
 
 import (
+	"context"
 	"database/sql"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -136,6 +138,14 @@ func TestObserve(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "antigravity-cli"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	signedIn := ""
+	readCredential = func(context.Context) (string, error) {
+		if signedIn == "" {
+			return "", fs.ErrNotExist
+		}
+		return `{"token":{"access_token":"t"},"id_token_email":"` + signedIn + `"}`, nil
+	}
+	t.Cleanup(func() { readCredential = storedCredential })
 	o, err := Observe()
 	if err != nil || o.ExternalRefHash != "" {
 		t.Fatalf("signed out = %+v, %v; want installed with no account", o, err)
@@ -146,6 +156,12 @@ func TestObserve(t *testing.T) {
 	o, err = Observe()
 	if err != nil || o.Hint != "Al***@example.com" || o.ExternalRefHash != account.HashExternalRef(account.ProviderGoogle, "alice@example.com") {
 		t.Fatalf("signed in = %+v, %v", o, err)
+	}
+	// agy's own sign-in wins over ~/.gemini's, which the Gemini CLI sets.
+	signedIn = "Kay@Example.com"
+	o, err = Observe()
+	if err != nil || o.Hint != "Ka***@Example.com" || o.ExternalRefHash != account.HashExternalRef(account.ProviderGoogle, "kay@example.com") {
+		t.Fatalf("agy signed in = %+v, %v", o, err)
 	}
 }
 

@@ -10,6 +10,7 @@
 package antigravity
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -317,8 +318,10 @@ type accountsFile struct {
 	Active string `json:"active"`
 }
 
-// Observe reports the Google account agy is signed into. It returns
-// exec.ErrNotFound when agy is not installed.
+// Observe reports the Google account agy is signed into: the one in its own
+// stored sign-in, else ~/.gemini's active account, which the Gemini CLI
+// also sets and so may name another. It returns exec.ErrNotFound when agy
+// is not installed.
 func Observe() (account.Observation, error) {
 	dir, err := geminiDir()
 	if err != nil {
@@ -330,6 +333,15 @@ func Observe() (account.Observation, error) {
 		}
 	}
 	o := account.Observation{Provider: account.ProviderGoogle, ObservedAt: time.Now().UTC()}
+	email, err := signedInEmail(context.Background())
+	if err != nil {
+		return account.Observation{}, err
+	}
+	if email != "" {
+		o.ExternalRefHash = account.HashExternalRef(account.ProviderGoogle, strings.ToLower(email))
+		o.Hint = account.MaskRef(email)
+		return o, nil
+	}
 	b, err := os.ReadFile(filepath.Join(dir, "google_accounts.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return o, nil

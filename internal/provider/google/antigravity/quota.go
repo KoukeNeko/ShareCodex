@@ -11,10 +11,12 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/KoukeNeko/ShareCodex/internal/provider"
 	"github.com/KoukeNeko/ShareCodex/internal/quota"
 )
 
@@ -31,6 +33,7 @@ const keyringPrefix = "go-keyring-base64:"
 
 // credential is agy's sign-in as it stores it.
 type credential struct {
+	Email string `json:"id_token_email"`
 	Token struct {
 		AccessToken string    `json:"access_token"`
 		Expiry      time.Time `json:"expiry"`
@@ -60,6 +63,11 @@ func Quota(ctx context.Context, now time.Time) ([]quota.Bucket, error) {
 	if cred.Token.AccessToken == "" {
 		return nil, fs.ErrNotExist
 	}
+	// agy renews its own sign-in when it runs, so asking it needs no live
+	// token and also reads the weekly limits the API below leaves out.
+	if bin := agyPath(); bin != "" {
+		return usageFromCLI(ctx, bin)
+	}
 	if !cred.Token.Expiry.IsZero() && !now.Before(cred.Token.Expiry) {
 		return nil, ErrExpired
 	}
@@ -88,6 +96,126 @@ func Quota(ctx context.Context, now time.Time) ([]quota.Bucket, error) {
 		return nil, fmt.Errorf("decode Antigravity quota: %w", err)
 	}
 	return out.buckets(), nil
+}
+
+// readCredential is storedCredential, replaced in tests so they never read
+// this computer's keychain.
+var readCredential = storedCredential
+
+// signedInEmail is the account of agy's stored sign-in, or "" when it has
+// none or does not name one.
+func signedInEmail(ctx context.Context) (string, error) {
+	raw, err := readCredential(ctx)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var cred credential
+	if err := json.Unmarshal([]byte(strings.TrimSpace(decodeKeyring(raw))), &cred); err != nil {
+		return "", fmt.Errorf("read Antigravity's sign-in: %w", err)
+	}
+	return strings.TrimSpace(cred.Email), nil
+}
+
+// agyPath finds the agy command: on PATH, or where its installer puts it,
+// since an app started from the Dock does not get the shell's PATH.
+func agyPath() string {
+	if p, err := exec.LookPath("agy"); err == nil {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	p := filepath.Join(home, ".local", "bin", "agy")
+	if info, err := os.Stat(p); err == nil && !info.IsDir() {
+		return p
+	}
+	return ""
+}
+
+// usageTimeout bounds agy's /usage, which takes a few seconds to start.
+const usageTimeout = 60 * time.Second
+
+// usageFromCLI reads the limits agy's /usage command reports. It sends no
+// prompt, so it uses none of the quota it reads.
+func usageFromCLI(ctx context.Context, bin string) ([]quota.Bucket, error) {
+	ctx, cancel := context.WithTimeout(ctx, usageTimeout)
+	defer cancel()
+	out, err := provider.Command(ctx, bin, "-p", "/usage", "--output-format", "json").Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil, fmt.Errorf("run agy /usage: %w: %s", err, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, fmt.Errorf("run agy /usage: %w", err)
+	}
+	var r usageReply
+	if err := json.Unmarshal(out, &r); err != nil {
+		return nil, fmt.Errorf("decode agy /usage: %w", err)
+	}
+	if r.Status != "SUCCESS" {
+		return nil, fmt.Errorf("agy /usage: %s: %s", r.Status, strings.TrimSpace(r.Response))
+	}
+	return r.buckets(), nil
+}
+
+// usageReply is what `agy -p /usage --output-format json` prints: one group
+// per pool, each with a 5-hour and a weekly limit.
+type usageReply struct {
+	Status   string `json:"status"`
+	Response string `json:"response"`
+	Command  struct {
+		Data struct {
+			Groups []struct {
+				Buckets []struct {
+					ID                string   `json:"id"`
+					Window            string   `json:"window"`
+					Disabled          bool     `json:"disabled"`
+					RemainingFraction *float64 `json:"remaining_fraction"`
+					ResetTime         string   `json:"reset_time"`
+				} `json:"buckets"`
+			} `json:"groups"`
+		} `json:"data"`
+	} `json:"command"`
+}
+
+// usagePools maps a bucket ID's prefix to its pool: "gemini-weekly",
+// "3p-5h" (Claude and GPT models).
+var usagePools = map[string]string{"gemini": "gemini", "3p": "claude"}
+
+func (r usageReply) buckets() []quota.Bucket {
+	var out []quota.Bucket
+	for _, g := range r.Command.Data.Groups {
+		for _, b := range g.Buckets {
+			prefix, _, _ := strings.Cut(b.ID, "-")
+			family, ok := usagePools[prefix]
+			// A disabled limit does not apply now, such as the 5-hour one
+			// while the weekly one is used up.
+			if !ok || b.Disabled || b.RemainingFraction == nil {
+				continue
+			}
+			var key quota.BucketKey
+			var window int
+			switch b.Window {
+			case "5h":
+				key, window = quota.FiveHourModelBucket(family), quota.FiveHourMinutes
+			case "weekly":
+				key, window = quota.WeeklyModelBucket(family), quota.WeeklyMinutes
+			default:
+				continue
+			}
+			used := (1 - *b.RemainingFraction) * 100
+			bucket := quota.Bucket{Key: key, UsedPercent: &used, WindowMinutes: &window}
+			if at, err := time.Parse(time.RFC3339, b.ResetTime); err == nil {
+				bucket.ResetsAt = &at
+			}
+			out = append(out, bucket)
+		}
+	}
+	return out
 }
 
 type modelsResponse struct {

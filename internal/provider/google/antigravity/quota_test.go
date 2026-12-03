@@ -54,3 +54,37 @@ func TestDecodeKeyring(t *testing.T) {
 		t.Errorf("plain value = %q", got)
 	}
 }
+
+// From a real `agy -p /usage --output-format json`: the Claude pool's weekly
+// limit used up, which disables its 5-hour one.
+const sampleUsage = `{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+	{"name":"Gemini Models","buckets":[
+		{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.49146223068237305,"reset_time":"2026-12-08T08:00:01Z"},
+		{"id":"gemini-5h","window":"5h","remaining_fraction":0.46079158782958984,"reset_time":"2026-12-03T17:46:23Z"}]},
+	{"name":"Claude and GPT models","buckets":[
+		{"id":"3p-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-04T04:58:44Z"},
+		{"id":"3p-5h","window":"5h","disabled":true,"remaining_fraction":1}]}]}}}`
+
+func TestUsagePools(t *testing.T) {
+	var r usageReply
+	if err := json.Unmarshal([]byte(sampleUsage), &r); err != nil {
+		t.Fatal(err)
+	}
+	got := map[quota.BucketKey]quota.Bucket{}
+	for _, b := range r.buckets() {
+		got[b.Key] = b
+	}
+	if len(got) != 3 {
+		t.Fatalf("buckets = %+v, want three: the disabled 5-hour limit left out", got)
+	}
+	week := got["weekly_gemini"]
+	if week.UsedPercent == nil || math.Abs(*week.UsedPercent-50.853776931762695) > 1e-9 || *week.WindowMinutes != quota.WeeklyMinutes || !week.ResetsAt.Equal(time.Date(2026, 12, 8, 8, 0, 1, 0, time.UTC)) {
+		t.Errorf("weekly_gemini = %v %v %v", *week.UsedPercent, *week.WindowMinutes, week.ResetsAt)
+	}
+	if b := got["five_hour_gemini"]; b.UsedPercent == nil || *b.WindowMinutes != quota.FiveHourMinutes {
+		t.Errorf("five_hour_gemini = %+v", b)
+	}
+	if b := got["weekly_claude"]; b.UsedPercent == nil || *b.UsedPercent != 100 {
+		t.Errorf("weekly_claude = %+v", b)
+	}
+}

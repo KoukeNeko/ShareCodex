@@ -13,8 +13,11 @@ export function mainBucket(a: AccountOverview): BucketOverview | undefined {
   return buckets.find((b) => b.key === 'five_hour') ?? buckets[0]
 }
 
+/** The weekly window beside the main one: Antigravity's pools each have their own. */
 export function weeklyBucket(a: AccountOverview): BucketOverview | undefined {
-  return (a.buckets ?? []).find((b) => b.key === 'weekly')
+  const buckets = a.buckets ?? []
+  const family = mainBucket(a)?.key.match(/^five_hour_(.+)$/)?.[1]
+  return buckets.find((b) => b.key === 'weekly') ?? (family ? buckets.find((b) => b.key === `weekly_${family}`) : undefined)
 }
 
 /** What is left of a window, or null when it has no current reading. */
